@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kgb-py"
+version = "0.1.0"
+description = "Python reimplementation of KGB (Cryo, 1992). Bring your own game files."
+requires-python = ">=3.8"
+license = {text = "MIT"}
+dependencies = ["pygame>=2.1"]
+
+[project.optional-dependencies]
+dev = ["capstone"]
+
+[project.scripts]
+kgb = "kgb.__main__:main"
+
+[tool.setuptools]
+packages = ["kgb"]

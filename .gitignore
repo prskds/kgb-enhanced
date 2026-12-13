@@ -1,0 +1,22 @@
+__pycache__/
+*.pyc
+*.egg-info/
+kgb_export/
+build/
+
+# The original game files: copyrighted, and too large for git
+kgb_original*/
+
+# Generated script listings contain the game's dialogue (recreate with: py -3 -m kgb script)
+CHAP*_script.txt
+shots/
+
+# Reference recordings and screenshots of the original game
+reference/
+
+# Saved games
+saves/
+*.SAV
+
+# Notes collected from third-party walkthroughs (kept locally only)
+docs/WALKTHROUGH.md
