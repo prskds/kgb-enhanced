@@ -33,6 +33,17 @@ class DeviceFormat(unittest.TestCase):
         self.assertAlmostEqual(len(out) / 48000, 10.0, places=3)
         self.assertEqual(set(out), {0, 1000} if out[0] == 0 else {1000})
 
+    def test_stereo_tunes_keep_their_sides(self):
+        import array
+        from kgb.music import Convert
+        lr = array.array("h", [100, -100] * 2000)
+        out = Convert(44100, 2, 2)(lr)
+        self.assertEqual(out, lr)
+        out = Convert(22050, 2, 2)(lr)
+        self.assertEqual(len(out), len(lr) // 2)
+        self.assertEqual((set(out[0::2]), set(out[1::2])), ({100}, {-100}))
+        self.assertEqual(set(Convert(44100, 1, 2)(lr)), {0})   # a mono device gets both
+
 
 @unittest.skipUnless(CSP, "needs the Conspiracy CD copy")
 class Tunes(unittest.TestCase):
@@ -47,6 +58,31 @@ class Tunes(unittest.TestCase):
         self.assertEqual(len(one), RATE)
         self.assertEqual(one, two)
         self.assertGreater(max(abs(v) for v in one), 1000)       # not silence
+
+    def test_enhanced_is_stereo_and_as_loud(self):
+        import math
+        from kgb.adlib import RATE, Tune
+        from kgb.cryo import decompress_a
+        d, _ = decompress_a(CSP.read("GORBI2.SQX"), 2)
+        e, o = Tune(d, "enhanced"), Tune(d, "original")
+        self.assertEqual((e.channels, o.channels), (2, 1))
+        lr, mono = e.render(3 * RATE), o.render(3 * RATE)
+        self.assertEqual(len(lr), 2 * len(mono))
+        self.assertNotEqual(lr[0::2], lr[1::2])                  # the voices are spread apart
+
+        def rms(x):
+            return math.sqrt(sum(v * v for v in x) / len(x))
+        self.assertAlmostEqual(rms(lr) / rms(mono), 1, delta=0.2)
+
+    def test_the_loudest_tune_stays_below_full_scale(self):
+        from kgb.adlib import RATE, Limiter, Tune
+        from kgb.cryo import decompress_a
+        d, _ = decompress_a(CSP.read("MACHINE.SQX"), 2)
+        for sound in ("enhanced", "original"):
+            t = Tune(d, sound)
+            pcm = t.render(20 * RATE)
+            self.assertLessEqual(max(abs(v) for v in pcm), Limiter.CEILING)
+            self.assertLess(t.limiter.least, 1)                  # it did have to turn down
 
 
 @unittest.skipUnless(CSP, "needs the Conspiracy CD copy")

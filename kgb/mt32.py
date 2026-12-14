@@ -166,6 +166,22 @@ def silence():
     return out
 
 
+# The port's own addition: each tune's level (dB), so the four MIDI tunes play equally loud
+# (about -21 dB on Windows' own synth, over each tune's first minute; the tunes set no volume of
+# their own). Louder would clip that synth: at full volume its peaks already reach full scale.
+MIDI_TRIM_DB = {"BUROKRAT": -5.4, "KURSK": -2.4, "GOULAG": -5.0, "PARADISE": -4.9}
+
+
+def channel_volume(trim_db=0.0):
+    """Every channel's volume (controller 7) set for a level of trim_db below full (General MIDI
+    synths follow 40 log10(v / 127) dB), and its expression at full."""
+    v = max(1, min(127, round(127 * 10 ** (trim_db / 40))))
+    out = []
+    for ch in range(16):
+        out += [(0xB0 | ch, 7, v), (0xB0 | ch, 11, 127)]
+    return out
+
+
 def is_mt32(name):
     n = name.upper()
     return any(m in n for m in MT32_NAMES)
@@ -232,8 +248,9 @@ class Player:
     """Plays one tune on its own thread, in time with the game's timer rate; `done` once it has
     played through."""
 
-    def __init__(self, data, out):
+    def __init__(self, data, out, trim_db=0.0):
         self.seq = Sequencer(data)
+        self.trim_db = trim_db
         self.out = out
         self.done = False
         self._stop = threading.Event()
@@ -242,7 +259,7 @@ class Player:
 
     def _run(self):
         out, seq = self.out, self.seq
-        out.send(silence() + ([] if out.native else gm_setup()))
+        out.send(silence() + ([] if out.native else gm_setup()) + channel_volume(self.trim_db))
         t0, n = time.perf_counter(), 0
         while not self._stop.is_set() and not seq.ended:
             due = int((time.perf_counter() - t0) * ISR_HZ)

@@ -22,6 +22,7 @@ from .pac import Pack, render_room
 from .script import Script
 from .state import LEAVE
 from .vm import Hooks, Machine
+from .warnings import Warnings
 
 SCREEN_W, SCREEN_H = 320, 200
 VIEW_H = 149                      # room viewport; the TAB panel fills the rest
@@ -69,8 +70,10 @@ SAVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 # for now (an upscaled set may come later).
 DEFAULT_OPTIONS = {"fullscreen": True, "scale": 3, "background": "textured", "graphics": "enhanced",
                    "copy": "",         # copy: the game folder chosen (relative to the project)
-                   "music": "original"}  # the AdLib tunes, or "mt32" (settings menu > Music)
-MUSIC_DEVICES = ("original", "mt32")
+                   "music": "enhanced"}  # settings menu > Music > Sound: the AdLib tunes
+                                         # "enhanced" (stereo, doubled) or "original", or "mt32"
+                                         # (shown as MIDI: the MT-32 tunes to a MIDI device)
+MUSIC_DEVICES = ("enhanced", "original", "mt32")
 GRAPHICS = ("classic", "enhanced")     # enhanced: the port's own improvements, built up bit by bit
 BACKGROUNDS = ("textured", "black")    # around the picture: TAB.SCR's faces (make_backdrop) or black
 IN_USE = "\x01"                    # leads a menu line: the value in use (drawn as a mark)
@@ -312,6 +315,8 @@ class Engine(Hooks):
         self.verb_mode = None     # a verb chosen from the right-click square; None = smart pointer
         self.mode = None          # None (the room), "map" or "inventory"
         self.visited = set()      # rooms seen: the map shows only these
+        self.warnings = Warnings(self)                # the port's one-time nudges (kgb/warnings.py)
+        self.warnings.start_chapter(chapter)
         self.choice_scroll = 0
         try:
             self.map_pack = Pack(self.game.read("MAP%d.PAC" % chapter))
@@ -602,6 +607,9 @@ class Engine(Hooks):
         if self._effects:
             self.tail_effects += self._effects
             self._effects = []
+        if hasattr(self, "warnings") and not self.vm.choices():
+            for text in self.warnings.entering(self.vm.room):
+                self._message(text)                   # after the room's own words
         self.menu_parent = None
         self._save_or_load()
         if self.held and self.held not in self.vm.inventory():
@@ -663,7 +671,7 @@ class Engine(Hooks):
                 "chapter": self.chapter, "lang": self.lang, "data": bytes(self.vm.data),
                 "carrying": self.vm.carrying, "carry": dict(self.vm.carry), "carry_engine": dict(self.carry),
                 "room": room or self.room.number, "visited": sorted(self.visited), "held": self.held,
-                "verb_mode": self.verb_mode,
+                "verb_mode": self.verb_mode, "warned": sorted(self.warnings.given),
                 "desc": self.room_name(), "rating": self.vm.cur_byte(0x42), "time": time.time(),
                 "clock": self.clock_text()}
 
@@ -710,6 +718,7 @@ class Engine(Hooks):
         self.vm.carry = dict(state.get("carry", {}))
         self.messages, self._effects, self.tail_effects = [], [], []
         self.visited = set(state.get("visited", ()))
+        self.warnings.start_chapter(self.chapter, state.get("warned", ()))
         self.held, self.verb_mode, self.mode = state.get("held"), state.get("verb_mode"), None
         self.saves_view = None
         self.goto(state["room"])
@@ -1115,6 +1124,10 @@ class Engine(Hooks):
         self._settle()
 
     def go_through(self, link):
+        stop = self.warnings.leaving(self.vm.room, link)
+        if stop:                                      # the port's warning: the player stops
+            self._message(stop)
+            return
         said = len(self.messages)
         self.vm.use_door(link)
         if not self._travel and len(self.messages) == said and not self._sentence \
@@ -1187,7 +1200,7 @@ class Engine(Hooks):
             items.append(("Load game", False, self._load_menu))
         items.append(("Game files", True, self._game_files_menu))
         items += [("Graphics", True, self._graphics_menu),
-                  ("Music\t" + self._music_text(), True, self._music_menu)]
+                  ("Music", True, self._music_menu)]
         if self._backtrack and self.vm.cur_byte(V.BACKTRACK):
             items.append(("Backtrack to " + self.room_name(self._backtrack["room"]), False,
                           lambda: self._leave(253)))
@@ -1428,25 +1441,32 @@ class Engine(Hooks):
     def _music_text(self):
         if not self._music_on():
             return "Off"
-        return "MT-32" if self.options["music"] == "mt32" else "Original"
+        return {"mt32": "MIDI", "original": "Original"}.get(self.options["music"], "Enhanced")
 
     def _music_menu(self):
-        """Settings > Music: the game's AdLib tunes (Original), its MT-32 tunes, or none. MT-32
-        needs the .M32 files (not in the beta) and a MIDI output on this computer."""
+        """Settings > Music: each setting, its name on the left and its value on the right (as
+        in Graphics)."""
+        self.menu = ("Music", [("Sound\t" + self._music_text(), True, self._sound_menu)])
+
+    def _sound_menu(self):
+        """Settings > Music > Sound: the game's AdLib tunes, Enhanced (the port's stereo,
+        doubled mix) or Original (the card in mono), its MT-32 tunes to a MIDI device, or none.
+        MIDI needs the .M32 files (not in the beta) and a MIDI output on this computer."""
         now = self._music_text()
-        mt32 = bool(self.jukebox and self.jukebox.mt32_available())
+        midi = bool(self.jukebox and self.jukebox.mt32_available())
 
         def row(text, mark, value):
             return (IN_USE if now == mark else "") + text, False, lambda: self._set_music(value)
-        items = [row("Original (default)", "Original", "original"),
-                 row("MT-32", "MT-32", "mt32") if mt32 else
-                 ("MT-32 (not available)", False, self._music_menu),
+        items = [row("Enhanced (default)", "Enhanced", "enhanced"),
+                 row("Original", "Original", "original"),
+                 row("MIDI", "MIDI", "mt32") if midi else
+                 ("MIDI (not available)", False, self._sound_menu),
                  row("Off", "Off", None)]
-        self.menu = ("Music", items)
+        self.menu = ("Sound", items)
 
     def _set_music(self, device):
-        """Pick the music: "original", "mt32", or None for off (cur[0x52] bit 0, as the
-        game's own menu does)."""
+        """Pick the music: "enhanced", "original", "mt32", or None for off (cur[0x52] bit 0, as
+        the game's own menu does)."""
         if device:
             self.options["music"] = device
             save_options(self.options)
@@ -1456,8 +1476,8 @@ class Engine(Hooks):
         self.vm.data[c] = (self.vm.data[c] & 0xFE) | int(device is not None)   # bit 0: music
         self.music(self.vm.data[c])
         if self._menu_stack:
-            self._menu_stack.pop()                    # the old Settings level: shown afresh
-        self.settings_menu()
+            self._menu_stack.pop()                    # the old Music level: shown afresh
+        self._music_menu()
 
     def _leave(self, code):
         """Restart the chapter (254) or the game (252), as the script's menu does (@0x002b)."""

@@ -147,7 +147,8 @@ def main(argv=None):
                            ("check", "decode every file and report problems"),
                            ("export-images", "write all images as PNG"),
                            ("export-text", "write all dialogue as UTF-8 text"),
-                           ("script", "write a readable listing of a chapter's script")):
+                           ("script", "write a readable listing of a chapter's script"),
+                           ("warnings", "list the port's one-time warnings (kgb/warnings.py)")):
         sp = sub.add_parser(name, help=helptext)
         sp.add_argument("game", nargs="?", help="game folder (containing CSPPRG.EXE or KGBPRG.EXE)")
         if name.startswith("export"):
@@ -168,6 +169,12 @@ def main(argv=None):
                             help="start without the logo, the title and the credits")
     args = p.parse_args(argv)
     cmd = args.cmd or "play"
+    if cmd == "warnings":
+        from .warnings import WARNINGS, describe
+        print("%d warnings (add or remove them in kgb/warnings.py):\n" % len(WARNINGS))
+        for w in WARNINGS:
+            print(describe(w) + "\n")
+        return 0
     path = getattr(args, "game", None) or guess_game_dir()
     if cmd == "play":
         if not path:

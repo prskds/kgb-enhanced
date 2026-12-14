@@ -31,6 +31,7 @@ PANEL = (214, 196, 166)
 PANEL_LINE = (150, 128, 100)
 PANEL_EDGE = (90, 72, 56)
 PANEL_TEXT = (40, 28, 20)
+PANEL_TEXT_DEEP = (24, 16, 10)      # Enhanced: the panel's text, a shade darker
 PANEL_HOT = (186, 164, 130)
 PANEL_LIGHT = (236, 222, 196)
 TITLE_BAR = (120, 22, 18)                # the port's menu headings
@@ -343,37 +344,35 @@ class Display:
     # ---- Enhanced: text drawn after the picture is scaled up ----
     def _defer(self, font, text, x, y, colour):
         """Which text waits for the screen: the narration's big letters (a 2-pixel edge) and
-        the dark letters of the beige panels (bolder and engraved)."""
+        the dark letters of the beige panels (bold, no shadow)."""
         if font is self.big:
             style = "edge"
         elif font is self.small and tuple(colour[:3]) in (PANEL_TEXT, PANEL_LINE, BUTTON_RED):
-            style = "engraved"
+            style = "bold"
         else:
             return False
         self._ops.append((font, text, x, y, tuple(colour[:3]), style))
         return True
 
     def hires_text(self, font, text, colour, style, k):
-        """The text at k times, the letters still blocky. engraved: strokes k//3 screen pixels
-        wider, over a light line one game pixel lower; edge: the letters ringed by a dark edge
-        2k/3 screen pixels thick. Returns (surface, margin)."""
+        """The text at k times, the letters still blocky. bold: strokes k//4 screen pixels
+        wider (at least one), the panel's dark brown deepened, no shadow; edge: the letters
+        ringed by a dark edge 2k/3 screen pixels thick. Returns (surface, margin)."""
         key = (id(font), text, colour, style, k)
         cache = self.__dict__.setdefault("_hires", {})
         if key in cache:
             return cache[key]
         if len(cache) > 400:
             cache.clear()
+        if style == "bold" and colour == PANEL_TEXT:
+            colour = PANEL_TEXT_DEEP
         one = font.letters(text, colour)
         w, h = one.get_width() * k, one.get_height() * k
         big = pygame.transform.scale(one, (w, h))
         m = k + 4
         out = pygame.Surface((w + 2 * m, h + 2 * m), pygame.SRCALPHA)
-        if style == "engraved":
-            g = max(1, k // 3)
-            light = pygame.transform.scale(font.letters(text, PANEL_LIGHT), (w, h))
-            for dx in range(g + 1):
-                out.blit(light, (m + dx, m + k))
-            for dx in range(g + 1):
+        if style == "bold":
+            for dx in range(max(1, k // 4) + 1):
                 out.blit(big, (m + dx, m))
         else:
             t = max(1, round(2 * k / 3))

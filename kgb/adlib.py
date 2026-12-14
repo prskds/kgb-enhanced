@@ -9,7 +9,12 @@ the tempo, and a tick happens each time its high byte wraps.
 
 The chip model is a floating-point approximation (sine/half/abs/quarter waves, two-operator FM
 or additive, feedback, attack/decay/sustain/release, key scaling, tremolo, vibrato); it is not
-bit exact, but sounds like the card."""
+bit exact, but sounds like the card.
+
+Two sounds: "original" is the card as it was, in mono; "enhanced" (the default) is the port's own
+richer version: each of the nine voices given its own place left to right (the lowest two in the
+middle), and every voice doubled by a second chip tuned 6 cents sharp, the two copies pulled apart
+left and right. The notes and instruments are the game's; only the mix is new."""
 import array
 import math
 import struct
@@ -115,7 +120,8 @@ class _Op:
 
 
 class Chip:
-    def __init__(self):
+    def __init__(self, detune=1.0):
+        self.detune = detune              # all frequencies scaled by this (a doubling chip)
         self.ops = [[_Op(), _Op()] for _ in range(9)]
         self.a0 = [0] * 9
         self.b0 = [0] * 9
@@ -154,13 +160,15 @@ class Chip:
     def silent(self):
         return all(op.stage == 4 for ch in self.ops for op in ch)
 
-    def render(self, buf, pos, n):
-        """Add n samples of all nine channels into buf (floats) from pos."""
+    def render(self, buf, pos, n, right=None, pan=None):
+        """Add n samples of all nine channels into buf (floats) from pos. In stereo, buf is the
+        left side, `right` the right, and pan[ch] the (left, right) gain of each channel."""
         for ch in list(self.dirty):
             fnum = self.a0[ch] | ((self.b0[ch] & 3) << 8)
             block = (self.b0[ch] >> 2) & 7
             for op in self.ops[ch]:
                 op.rates(fnum, block)
+                op.inc *= self.detune
         self.dirty.clear()
         t0 = self.t
         self.t += n
@@ -186,7 +194,27 @@ class Chip:
                 ic = c.inc * (vib if c.r20 & 0x40 else 1)
                 pm, pc, o1, o2 = m.phase, c.phase, m.o1, m.o2
                 j = pos + i
-                if additive:
+                if right is not None:
+                    gl, gr = pan[ch]
+                    if additive:
+                        for _ in range(k):
+                            pm += im
+                            o1, o2 = am_m * wm[int(pm + (o1 + o2) * fbk) & 1023], o1
+                            pc += ic
+                            v = o1 + am_c * wc[int(pc) & 1023]
+                            buf[j] += v * gl
+                            right[j] += v * gr
+                            j += 1
+                    else:
+                        for _ in range(k):
+                            pm += im
+                            o1, o2 = am_m * wm[int(pm + (o1 + o2) * fbk) & 1023], o1
+                            pc += ic
+                            v = am_c * wc[int(pc + o1 * 4096) & 1023]
+                            buf[j] += v * gl
+                            right[j] += v * gr
+                            j += 1
+                elif additive:
                     for _ in range(k):
                         pm += im
                         o1, o2 = am_m * wm[int(pm + (o1 + o2) * fbk) & 1023], o1
@@ -202,6 +230,22 @@ class Chip:
                         j += 1
                 m.phase, c.phase, m.o1, m.o2 = pm % 1024, pc % 1024, o1, o2
                 i += k
+
+
+class Tee:
+    """Register writes go to several chips (the enhanced sound's doubling chip)."""
+
+    def __init__(self, chips):
+        self.chips = chips
+
+    def write(self, reg, val):
+        for c in self.chips:
+            c.write(reg, val)
+
+
+class _NoChip:
+    def write(self, reg, val):
+        pass
 
 
 # ---------------------------------------------------------------- KGBADL driver
@@ -444,38 +488,146 @@ class Driver:
         self._set_freq(k, c, (f & 0x3FF) | ((octave & 7) << 10))
 
 
+SOUNDS = ("enhanced", "original")
+DETUNE = 2 ** (6 / 1200)                  # the doubling chip: 6 cents sharp
+SPREAD = 0.35                             # how far apart the two copies of a voice sit
+
+
+def voice_places(data):
+    """Where each of the nine voices sits, -1 left .. +1 right: by the average note it plays
+    over the whole tune, the two lowest (the bass) in the middle, the others alternately left
+    and right, the higher the wider."""
+    sums = [[0, 0] for _ in range(9)]
+    drv = Driver(data, _NoChip())
+    set_freq = drv._set_freq
+
+    def spy(k, c, f):
+        if c["note"]:
+            sums[k][0] += c["note"]
+            sums[k][1] += 1
+        set_freq(k, c, f)
+    drv._set_freq = spy
+    for _ in range(int(20 * 60 * ISR_HZ)):           # at most 20 minutes
+        if drv.ended:
+            break
+        drv.isr()
+    used = sorted((s / n, k) for k, (s, n) in enumerate(sums) if n)
+    place = [0.0] * 9
+    side = -1
+    for rank, (_, k) in enumerate(used[2:]):
+        place[k] = side * min(0.75, 0.3 + 0.1 * rank)
+        side = -side
+    return place
+
+
+def _gains(p):
+    """Constant-power pan (left, right): 1 on each side in the middle, sqrt(2) at one edge."""
+    a = (max(-1.0, min(1.0, p)) + 1) * math.pi / 4
+    return math.cos(a) * math.sqrt(2), math.sin(a) * math.sqrt(2)
+
+
+class Limiter:
+    """Keeps the loudest moments clean: when a timer period's peak would pass CEILING, the whole
+    mix is turned down smoothly (not each sample bent, which would distort), and back up slowly
+    after. It looks one period (5 ms) ahead: each period goes out when the next has been made, so
+    the gain is already down when a loud period starts."""
+    CEILING = 32767 * 10 ** (-1 / 20)     # -1 dB below full scale
+    RELEASE = 10 ** (0.03 / 20)           # back up by at most 0.03 dB a period: 6 dB a second
+
+    def __init__(self, channels):
+        self.sh = channels - 1            # frame of a sample: i >> sh
+        self.gain = 1.0
+        self.least = 1.0                  # the most it has turned down (for measuring)
+        self._held = self._need = None
+
+    def _need_of(self, buf):
+        peak = max(max(buf), -min(buf)) if len(buf) else 0.0
+        return min(1.0, self.CEILING / peak) if peak else 1.0
+
+    def _out(self, end):
+        """The held period, its gain going from where it is to `end` (both no more than it
+        needs), as 16-bit samples."""
+        held, g, sh = self._held, self.gain, self.sh
+        frames = len(held) >> sh
+        d = (end - g) / frames if frames else 0.0
+        self.gain = end
+        self.least = min(self.least, end)
+        return array.array("h", (int((g + d * (i >> sh)) * x) for i, x in enumerate(held)))
+
+    def push(self, buf):
+        """Take a period (floats at 16-bit scale); give back the one before it."""
+        need = self._need_of(buf)
+        if self._held is None:
+            self.gain = min(self.gain, need)
+            self._held, self._need = buf, need
+            return array.array("h")
+        out = self._out(min(self._need, need, self.gain * self.RELEASE))
+        self._held, self._need = buf, need
+        return out
+
+    def flush(self):
+        if self._held is None:
+            return array.array("h")
+        out = self._out(min(self._need, self.gain * self.RELEASE))
+        self._held = None
+        return out
+
+
 class Tune:
-    """A tune being played: `render(n)` gives the next n samples as 16-bit mono; `done` once it
-    has ended and the last notes have died away."""
-    GAIN = 0.22
+    """A tune being played: `render(n)` gives the next n frames as 16-bit samples (mono, or
+    left/right pairs when `channels` is 2); `done` once it has ended and the last notes have
+    died away."""
+    GAIN = 0.22                           # about -15 dB on average (Limiter keeps the peaks clean)
+    ENHANCED_GAIN = 0.174                 # the doubled voices peak higher: the same loudness
     TAIL = 3 * RATE                       # at most this long for the notes to fade after the end
 
-    def __init__(self, data):
+    def __init__(self, data, sound="original"):
+        self.channels = 2 if sound == "enhanced" else 1
         self.chip = Chip()
-        self.driver = Driver(data, self.chip)
+        if self.channels == 2:
+            self.chips = [self.chip, Chip(DETUNE)]
+            place = voice_places(data)
+            g = 1 / math.sqrt(2)          # two copies of each voice: the same loudness overall
+            self.pans = [[tuple(v * g for v in _gains(p - SPREAD)) for p in place],
+                         [tuple(v * g for v in _gains(p + SPREAD)) for p in place]]
+            self.driver = Driver(data, Tee(self.chips))
+        else:
+            self.chips = [self.chip]
+            self.driver = Driver(data, self.chip)
         self.isr = 0                      # timer interrupts so far
         self.pos = 0                      # samples so far
         self.tail = 0
         self.done = False
         self._left = array.array("h")     # rendered, not yet handed out
+        self.limiter = Limiter(self.channels)
 
     def render(self, n):
-        """The next n samples (fewer at the end). The chip runs a whole timer period at a time,
+        """The next n frames (fewer at the end). The chip runs a whole timer period at a time,
         as the card does between two interrupts."""
         drv, chip = self.driver, self.chip
-        g = self.GAIN * 32767
-        while len(self._left) < n and not self.done:
+        g = (self.GAIN if self.channels == 1 else self.ENHANCED_GAIN) * 32767
+        want = n * self.channels
+        while len(self._left) < want and not self.done:
             self.isr += 1
             k = int(self.isr * RATE / ISR_HZ) - self.pos
             if k > 0:
                 buf = array.array("f", bytes(4 * k))
-                chip.render(buf, 0, k)
+                if self.channels == 2:
+                    right = array.array("f", bytes(4 * k))
+                    for c, pan in zip(self.chips, self.pans):
+                        c.render(buf, 0, k, right, pan)
+                    both = array.array("f", bytes(8 * k))
+                    both[0::2], both[1::2] = buf, right
+                    buf = both
+                else:
+                    chip.render(buf, 0, k)
                 self.pos += k
-                self._left.extend(max(-32767, min(32767, int(v * g))) for v in buf)
+                self._left.extend(self.limiter.push(array.array("f", (v * g for v in buf))))
                 if drv.ended:
                     self.tail += k
-                    if chip.silent() or self.tail >= self.TAIL:
+                    if all(c.silent() for c in self.chips) or self.tail >= self.TAIL:
                         self.done = True
+                        self._left.extend(self.limiter.flush())
             drv.isr()
-        out, self._left = self._left[:n], self._left[n:]
+        out, self._left = self._left[:want], self._left[want:]
         return out

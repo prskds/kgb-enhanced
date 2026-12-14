@@ -1,5 +1,6 @@
-"""Music: the game's AdLib tunes in its jukebox order (kgb/adlib.py), streamed to pygame's mixer,
-or (settings menu > Music > MT-32) its MT-32 tunes sent to a MIDI device (kgb/mt32.py).
+"""Music: the game's AdLib tunes in its jukebox order (kgb/adlib.py), streamed to pygame's mixer
+(settings menu > Music > Sound: Enhanced, the default, or Original), or (Sound: MIDI) its MT-32
+tunes sent to a MIDI device (kgb/mt32.py).
 
 A separate process renders the current tune into chunks (growing from half a second to eight),
 two ahead; a thread here hands them to a mixer channel (one playing, the next queued behind it)
@@ -8,7 +9,7 @@ the game for Python's time, so busy frames cannot make the music skip; the game 
 `update()` only starts the next tune when one has played out (KGBPRG @0x000f -> @0x1b3c). Everything is read
 from the game folder when played.
 
-The tunes are made as 16-bit mono at 44.1 kHz; the mixer plays whatever format the sound device
+The tunes are made as 16-bit at 44.1 kHz, stereo (Enhanced) or mono (Original); the mixer plays whatever format the sound device
 opened with (pygame.init() opens it in stereo), so each chunk is converted to that format first.
 Raw samples handed over in the wrong format play garbled and too fast."""
 import array
@@ -27,16 +28,28 @@ AHEAD = 2                                 # chunks rendered ahead
 
 
 class Convert:
-    """16-bit mono at RATE -> 16-bit at the device's rate with its number of channels. Keeps its
-    place between chunks, so a tune resampled in pieces has no seams."""
+    """16-bit mono or stereo (`source` channels) at RATE -> 16-bit at the device's rate with its
+    number of channels. Keeps its place between chunks, so a tune resampled in pieces has no
+    seams."""
 
-    def __init__(self, freq, channels):
+    def __init__(self, freq, channels, source=1):
         self.step = RATE / freq
         self.channels = channels
+        self.source = source
         self.pos = 1.0                    # where the next output sample is, in [prev] + chunk
         self.prev = 0
+        if source == 2:
+            self.sides = (Convert(freq, 1), Convert(freq, 1))
 
     def __call__(self, pcm):
+        if self.source == 2:
+            left, right = (side(pcm[k::2]) for k, side in enumerate(self.sides))
+            if self.channels == 1:
+                return array.array("h", ((a + b) // 2 for a, b in zip(left, right)))
+            wide = array.array("h", bytes(2 * self.channels * len(left)))
+            for c in range(self.channels):
+                wide[c::self.channels] = left if c % 2 == 0 else right
+            return wide
         if self.step != 1:
             src = [self.prev] + list(pcm)
             last = len(src) - 1
@@ -58,11 +71,12 @@ class Convert:
         return wide
 
 
-def render_tune(data, freq, channels, chunks):
+def render_tune(data, freq, channels, chunks, sound="original"):
     """Runs in its own process: renders a tune into chunks of the mixer's format, then None.
     Python runs one thread at a time per process, so a render thread inside the game would
     compete with the game for time and fall behind when the game is busy."""
-    tune, convert, size = Tune(data), Convert(freq, channels), CHUNK
+    tune = Tune(data, sound)
+    convert, size = Convert(freq, channels, tune.channels), CHUNK
     while not tune.done:
         pcm = tune.render(size)
         size = min(MAX_CHUNK, size * 2)
@@ -72,11 +86,12 @@ def render_tune(data, freq, channels, chunks):
     chunks.put(None)
 
 
-DEVICES = ("original", "mt32")            # the AdLib tunes, or the MT-32 tunes (kgb/mt32.py)
+DEVICES = ("enhanced", "original", "mt32")   # the AdLib tunes (kgb/adlib.SOUNDS), or the MT-32
+                                             # tunes to a MIDI device (kgb/mt32.py)
 
 
 class Music:
-    def __init__(self, game, device="original"):
+    def __init__(self, game, device="enhanced"):
         from .mt32 import M32_TUNES
         self.game = game
         self.adlib_tunes = [t for t in TUNES if game.has(t + ".SQX")]
@@ -128,11 +143,11 @@ class Music:
         return bool(self.mt32_tunes and self.midi())
 
     def set_device(self, device):
-        """Play the AdLib tunes ("original") or the MT-32 tunes ("mt32"; the AdLib ones when
-        this copy or this computer cannot). A tune playing stops, and the new jukebox starts
-        from its first tune."""
-        if device == "mt32" and not self.mt32_available():
-            device = "original"
+        """Play the AdLib tunes ("enhanced" or "original") or the MT-32 tunes ("mt32"; the
+        enhanced AdLib ones when this copy or this computer cannot). A tune playing stops, and
+        the new jukebox starts from its first tune."""
+        if device not in DEVICES or device == "mt32" and not self.mt32_available():
+            device = "enhanced"
         if device == self.device and self.tunes is (self.mt32_tunes if device == "mt32" else self.adlib_tunes):
             return
         was = self.playing
@@ -155,15 +170,16 @@ class Music:
             self.index = self.index % len(self.tunes) + 1
         name = self.tunes[self.index - 1]
         if self.device == "mt32":
-            from .mt32 import Player
+            from .mt32 import MIDI_TRIM_DB, Player
             data, _ = decompress_a(self.game.read(name + ".M32"), 2)
-            self._player = Player(data, self.midi())
+            self._player = Player(data, self.midi(), MIDI_TRIM_DB.get(name, 0.0))
             self.playing = True
             return
         data, _ = decompress_a(self.game.read(name + ".SQX"), 2)
         ctx = multiprocessing.get_context("spawn")
         chunks, stop = ctx.Queue(AHEAD), threading.Event()
-        proc = ctx.Process(target=render_tune, args=(data, self.format[0], self.format[2], chunks),
+        proc = ctx.Process(target=render_tune,
+                           args=(data, self.format[0], self.format[2], chunks, self.device),
                            name="music " + name, daemon=True)
         proc.start()
         self._stop, self._proc, self._chunks = stop, proc, chunks

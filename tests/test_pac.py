@@ -349,6 +349,66 @@ class Conversations(unittest.TestCase):
         self.assertEqual(len(pic.sequences), 6)
         self.assertEqual(pic.sequences[0][0], [3, 4])          # eyes, mouth
 
+    def _arrive(self, eng, room):
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng.vm.enter_room(room)
+        eng._travel = [room]
+        eng._settle()
+
+    def test_warnings_in_golitsins_office(self):
+        """Arriving: someone is watching (once). Leaving without the matches: you stop, once."""
+        from kgb import vm as V
+        eng = self.engine()
+        self._arrive(eng, 49)
+        self.assertIn("You feel distinctly as if someone is watching you.", eng.messages)
+        self._arrive(eng, 49)
+        self.assertNotIn("You feel distinctly as if someone is watching you.", eng.messages)
+        eng.messages.clear()
+        eng.go_through(136)                                      # out to the street
+        self.assertEqual(eng.messages, ["You stop, suddenly feeling as though you forgot something."])
+        self.assertEqual(eng.vm.room, 49)                        # still in the office
+        eng.messages.clear()
+        eng.go_through(136)                                      # the second time you go
+        self.assertNotIn("You stop, suddenly feeling as though you forgot something.", eng.messages)
+        self.assertEqual(eng.vm.room, 48)
+        saved = eng._state()
+        self.assertEqual(saved["warned"], ["golitsin-matches", "golitsin-watched"])
+        eng._restore(saved)
+        self.assertEqual(eng.warnings.given, {"golitsin-matches", "golitsin-watched"})
+
+    def test_no_warning_with_the_matches(self):
+        from kgb import vm as V
+        eng = self.engine()
+        self._arrive(eng, 49)
+        eng.vm.data[eng.vm.record(3, 28) + V.ITEM_OWNER] = V.CARRIED
+        eng.messages.clear()
+        eng.go_through(136)
+        self.assertEqual(eng.vm.room, 48)
+        self.assertNotIn("golitsin-matches", eng.warnings.given)
+
+    def test_warning_leaving_vanyas_without_the_dollars(self):
+        import struct
+        eng = self.engine()
+        self._arrive(eng, 37)
+        eng.go_through(76)                                       # the front door
+        self.assertEqual(eng.messages[-1], "You stop, suddenly feeling as though you forgot something.")
+        self.assertEqual(eng.vm.room, 37)
+        eng2 = self.engine()                                     # with the bedroom's money taken
+        self._arrive(eng2, 37)
+        struct.pack_into("<H", eng2.vm.data, eng2.vm.record(4, 104) + 14, 0)
+        eng2.go_through(76)
+        self.assertNotIn("vanya-dollars", eng2.warnings.given)
+
+    def test_warnings_list(self):
+        from kgb.warnings import WARNINGS, describe
+        ids = [w["id"] for w in WARNINGS]
+        self.assertEqual(len(ids), len(set(ids)))                # ids are kept in saves: unique
+        self.assertTrue(all(describe(w) for w in WARNINGS))
+        eng = self.engine()
+        self.assertEqual({w["id"] for w in eng.warnings.active},
+                         {w["id"] for w in WARNINGS if w["chapter"] == 1})   # all fit this copy
+
     def test_shevkova_leaves_without_being_cut_short(self):
         """Galushkin sends Shevkova home: she goes out (rectangle to the door) before his next
         line, and a click cannot cut that short (the original draws it inside the move)."""
@@ -422,6 +482,9 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.room.number, 49)
         eng.do(V.INSPECT, V.LINK, 144)
         self.assertIsNone(eng.menu)                            # the drawer is locked
+        eng.do(V.GO, V.LINK, 136)                              # no matches yet: the port's warning
+        self.assertEqual(eng.messages[-1], "You stop, suddenly feeling as though you forgot something.")
+        self.assertEqual(eng.room.number, 49)
         eng.do(V.GO, V.LINK, 136)
         eng.do(V.TALK, V.CHR, 36)
         self.pick(eng, "the key to Golitsin's drawer.")
@@ -628,12 +691,12 @@ class SettingsMenu(unittest.TestCase):
         eng.back()
         self.assertIsNone(eng.menu)
 
-    def test_music_original_mt32_or_off(self):
+    def test_music_enhanced_original_midi_or_off(self):
         from kgb import vm as V
         eng = self.eng
 
         class Jukebox:
-            available, playing, device, mt32 = True, True, "original", True
+            available, playing, device, mt32 = True, True, "enhanced", True
 
             def start(self):
                 self.playing = True
@@ -648,28 +711,36 @@ class SettingsMenu(unittest.TestCase):
                 return self.mt32
 
         eng.jukebox = Jukebox()
+        eng.options["music"] = "enhanced"
         eng.settings_menu()
-        self.assertIn("Music\tOriginal", self.texts())
+        self.assertIn("Music", self.texts())
+        self.assertFalse([t for t in self.texts() if "\t" in t])   # no values on the top level
         self.pick("Music")
-        self.assertEqual(eng.menu[0], "Music")
-        self.assertEqual(self.texts(), ["\x01Original (default)", "MT-32", "Off"])
-        self.pick("MT-32")
+        self.assertEqual((eng.menu[0], self.texts()), ("Music", ["Sound\tEnhanced"]))
+        self.pick("Sound")
+        self.assertEqual(eng.menu[0], "Sound")
+        self.assertEqual(self.texts(), ["\x01Enhanced (default)", "Original", "MIDI", "Off"])
+        self.pick("MIDI")
         self.assertEqual((eng.jukebox.device, eng.options["music"]), ("mt32", "mt32"))
-        self.assertEqual(eng.menu[0], "Settings")                # back up, showing the choice
-        self.assertIn("Music\tMT-32", self.texts())
-        self.pick("Music")
+        self.assertEqual(eng.menu[0], "Music")                   # back up, showing the choice
+        self.assertEqual(self.texts(), ["Sound\tMIDI"])
+        self.pick("Sound")
+        self.pick("Original")
+        self.assertEqual(eng.jukebox.device, "original")
+        self.assertEqual(self.texts(), ["Sound\tOriginal"])
+        self.pick("Sound")
         self.pick("Off")
         self.assertFalse(eng.jukebox.playing)
         self.assertEqual(eng.vm.cur_byte(V.SOUND) & 1, 0)        # the script's music bit
-        self.assertIn("Music\tOff", self.texts())
-        self.pick("Music")
-        self.pick("MT-32")
+        self.assertEqual(self.texts(), ["Sound\tOff"])
+        self.pick("Sound")
+        self.pick("MIDI")
         self.assertTrue(eng.jukebox.playing)
         from kgb.engine import load_options
         self.assertEqual(load_options()["music"], "mt32")        # kept for the next run
         eng.jukebox.mt32 = False                                 # no .M32 files or MIDI output
-        self.pick("Music")
-        self.assertEqual(self.texts()[1], "MT-32 (not available)")
+        self.pick("Sound")
+        self.assertEqual(self.texts()[2], "MIDI (not available)")
 
     def test_hourglass_runs_the_clock_until_a_click_or_an_event(self):
         eng = self.eng
@@ -706,7 +777,7 @@ class SettingsMenu(unittest.TestCase):
         d.hires_k = 3
         img = d.compose(eng, (150, 60))
         styles = {style for _, _, _, _, _, style in d._ops}
-        self.assertIn("engraved", styles)
+        self.assertIn("bold", styles)
         win = pygame.Surface((960, 600))
         win.blit(pygame.transform.scale(img, (960, 600)), (0, 0))
         d.draw_hires(win, 3, 0, 0)

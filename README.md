@@ -39,7 +39,7 @@ it, and the other chapters, load and run the same way but haven't been played th
 | Verb pointer and right-click verb square | done |
 | Panel: settings menu (save, load, restart, quit), map, inventory screen, hourglass | done; saves use the port's own format |
 | Rewind button | outlined, not working yet |
-| Music | Settings menu > Music: **Original** (the AdLib tunes, emulated: the game's driver and an OPL2 model, in the game's jukebox order), **MT-32** (the game's four MT-32 tunes sent to a MIDI device: a real MT-32 or an emulator's MIDI driver such as Munt gets them as they are, any other synth such as Windows' own gets them mapped to General MIDI sounds; not in the beta), or **Off** |
+| Music | Settings menu > Music > Sound: **Enhanced**, the default (the AdLib tunes, emulated: the game's driver and an OPL2 model, in the game's jukebox order; mixed in stereo with each voice in its own place and doubled by a second chip tuned slightly sharp), **Original** (the same tunes as the card played them, in mono), **MIDI** (the game's four MT-32 tunes sent to a MIDI device: a real MT-32 or an emulator's MIDI driver such as Munt gets them as they are, any other synth such as Windows' own gets them mapped to General MIDI sounds; not in the beta), or **Off** |
 | Sound effects | not started |
 | Conspiracy's full-motion video (`.BGF`) | out of scope |
 | German and Spanish accented letters | not mapped yet |
@@ -85,6 +85,12 @@ or black; kept in
 outside a menu closes it. **Hints** (also the H key) are Conspiracy's own, from Rukov's father: the chapter
 script picks the one that fits and the port shows it as red narration. The floppy and beta releases carry
 no hint texts, so there the port says so.
+
+**Warnings** are the port's own one-time nudges, so that missing something easy to overlook does not leave
+you in a game that can no longer be won: for example "You stop, suddenly feeling as though you forgot
+something." when you leave Golitsin's office without the matches (you stop; the next try goes through).
+They are listed by `py -3 -m kgb warnings` and kept in one table in `kgb/warnings.py`, where each is an
+entry to add or remove. Saved games remember which were given.
 
 **Where the game files go:** copy your game folder (the one with `KGBPRG.EXE` or `CSPPRG.EXE` and
 `CHAP1.PAC`) into this folder, under any name; `conspiracy`, `kgb_disk` and `kgb_beta` are the usual ones
