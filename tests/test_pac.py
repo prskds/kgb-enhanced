@@ -409,6 +409,97 @@ class Conversations(unittest.TestCase):
         self.assertEqual({w["id"] for w in eng.warnings.active},
                          {w["id"] for w in WARNINGS if w["chapter"] == 1})   # all fit this copy
 
+    def _played_to_the_street(self):
+        """Into Golitsin's office, stopped once at the door (the warning), then out to the street."""
+        eng = self.engine()
+        self._arrive(eng, 49)
+        for _ in range(2):
+            eng.messages.clear()
+            eng.tail_effects.clear()
+            eng.go_through(136)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        return eng
+
+    def test_rewind_shows_what_happened_then_comes_back(self):
+        """The rewind button sets the present aside: the back and forward halves step through
+        the lines and rooms seen, any other click comes back to the present (@0x5c28)."""
+        from kgb.engine import REWIND_BACK, REWIND_BUTTON, REWIND_FORWARD
+        eng = self._played_to_the_street()
+        self.assertEqual(eng.vm.room, 48)
+        lines = [m.line for m in eng.journal if m.line]
+        self.assertIn("You feel distinctly as if someone is watching you.", lines)
+        self.assertIn("You stop, suddenly feeling as though you forgot something.", lines)
+        eng.click(REWIND_BUTTON[0] + 5, REWIND_BUTTON[1] + 5)
+        last = len(eng.journal) - 1
+        self.assertEqual(eng.rewind, last)
+        self.assertEqual(eng.view_scene()[0], 48)
+        eng.click(REWIND_BACK[0] + 2, REWIND_BACK[1] + 2)
+        self.assertEqual(eng.rewind, last - 1)                   # waiting in the office
+        self.assertIsNone(eng.rewind_line())
+        self.assertEqual(eng.view_scene()[0], 49)                # the office, as it was then
+        eng.click(REWIND_BACK[0] + 2, REWIND_BACK[1] + 2)
+        self.assertEqual(str(eng.rewind_line()),                 # the line said before that
+                         "You stop, suddenly feeling as though you forgot something.")
+        eng.click(REWIND_FORWARD[0] + 2, REWIND_FORWARD[1] + 2)
+        self.assertEqual(eng.rewind, last - 1)
+        eng.scroll(1)                                            # the wheel steps too
+        self.assertEqual(eng.rewind, last)
+        eng.click(160, 60)                                       # anywhere else: the present
+        self.assertIsNone(eng.rewind)
+        self.assertEqual((eng.vm.room, eng.view_scene()[0]), (48, 48))
+        eng.start_rewind()
+        eng.right_click(160, 60)                                 # right click / Esc: the same
+        self.assertIsNone(eng.rewind)
+
+    def test_rewind_continue_from_an_earlier_turn(self):
+        """The port's own: on a moment where the game waited for the player, "Continue from
+        here" (after a yes) plays on from there; what came after is gone."""
+        from kgb.engine import CONTINUE_BUTTON
+        eng = self._played_to_the_street()
+        eng.start_rewind()
+        self.assertFalse(eng.rewind_continues())                 # the present itself
+        while not (eng.rewind_continues() and eng.view_scene()[0] == 49):
+            eng.rewind_step(-1)
+        at = eng.rewind
+        eng.click(CONTINUE_BUTTON[0] + 5, CONTINUE_BUTTON[1] + 5)
+        self.assertEqual(eng.menu[0], "Continue from here?")
+        eng.choose(1, False)                                     # no: still looking
+        self.assertEqual(eng.rewind, at)
+        eng.click(CONTINUE_BUTTON[0] + 5, CONTINUE_BUTTON[1] + 5)
+        eng.choose(0, False)                                     # yes
+        self.assertIsNone(eng.rewind)
+        self.assertEqual((eng.vm.room, eng.room.number), (49, 49))   # back in the office
+        self.assertEqual(len(eng.journal), at + 1)
+        self.assertIn("golitsin-matches", eng.warnings.given)    # as it was then: already warned
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng.go_through(136)                                      # and play goes on from there
+        self.assertEqual(eng.vm.room, 48)
+
+    def test_rewind_journal_kept_in_saves(self):
+        import kgb.engine as E
+        eng = self._played_to_the_street()
+        with tempfile.TemporaryDirectory() as tmp:
+            old, E.SAVE_DIR = E.SAVE_DIR, tmp
+            try:
+                eng.save_game(1)
+                other = self.engine()
+                other.load_game(1)
+            finally:
+                E.SAVE_DIR = old
+        self.assertEqual([m.line for m in other.journal if m.line],
+                         [m.line for m in eng.journal if m.line])
+        self.assertTrue(other.journal[-1].resumable)             # the game as loaded
+        self.assertFalse(any(m.resumable for m in other.journal.moments[:-1]))
+
+    def test_rewind_waits_for_text_to_be_read(self):
+        from kgb.engine import REWIND_BUTTON
+        eng = self.engine()
+        eng._message("A line still to be read.")
+        self.assertFalse(eng.start_rewind())
+        self.assertIsNone(eng.button_at(REWIND_BUTTON[0] + 5, REWIND_BUTTON[1] + 5))
+
     def test_shevkova_leaves_without_being_cut_short(self):
         """Galushkin sends Shevkova home: she goes out (rectangle to the door) before his next
         line, and a click cannot cut that short (the original draws it inside the move)."""
@@ -983,73 +1074,6 @@ class OpeningTitle(unittest.TestCase):
         self.assertEqual(px[0:160], px[320 - 1:160 - 1:-1])  # mirrored left-right
         self.assertEqual(px[0:320], px[199 * 320:200 * 320])  # and top-bottom
         self.assertNotEqual(shots[-1][0], shots[hnm.FIRST_STEPS][0])   # the logo is drawn in
-
-
-@unittest.skipUnless(CSP, "needs the Conspiracy copy")
-class HintsConspiracy(unittest.TestCase):
-    """Conspiracy's hint routine (section 2, verb 40) picks a text from THx1-4.SQX."""
-
-    def engine(self):
-        from kgb.engine import Engine
-        eng = Engine(CSP, 1)
-        while eng.messages:
-            eng.back()
-        return eng
-
-    def test_the_script_picks_the_hint_and_nothing_changes(self):
-        from kgb import vm as V
-        eng = self.engine()
-        data, clock = bytes(eng.vm.data), eng.clock_text()
-        eng.hint()
-        self.assertEqual(eng.messages[-1],
-                         "Why don't you check in with Uncle Vanya before going to Golitsin's office?")
-        self.assertEqual(eng.messages[-1].speaker, 0)           # narration: red
-        self.assertEqual((bytes(eng.vm.data), eng.clock_text()), (data, clock))
-        eng.back()
-        eng.pass_time()
-        for link in (106, 109):
-            eng.do(V.GO, V.LINK, link)
-        while eng.messages:
-            eng.back()
-        eng.hint()
-        self.assertEqual(eng.messages[-1], "Money is always useful. Do you have any stashed away?")
-
-    def test_every_chapter_and_language_has_texts(self):
-        from kgb.hints import Hints
-        h = Hints(CSP)
-        for lang in "ADFS":
-            sizes = [len(h.texts(lang, p)) for p in "1234H"]
-            self.assertEqual(sizes, [54, 49, 18, 17, 18], lang)
-        self.assertTrue(h.available(1, "U"))                    # US chapter 1: the A texts
-
-    def test_nudges_get_firmer_when_no_hint_fits(self):
-        from kgb.hints import NO_HINT
-        eng = self.engine()
-        eng.hints_number = None
-        from kgb import hints
-        old = hints.Hints.number
-        hints.Hints.number = lambda self, e: NO_HINT
-        try:
-            said = []
-            for _ in range(3):
-                eng.hint()
-                said.append(str(eng.messages[-1]))
-                eng.back()
-        finally:
-            hints.Hints.number = old
-        nudges = eng.hints.texts(eng.lang, "H")
-        self.assertEqual(said, nudges[1:4])
-
-
-@unittest.skipUnless(DSK or GAME, "needs the floppy or beta copy")
-class HintsElsewhere(unittest.TestCase):
-    def test_says_there_are_none(self):
-        from kgb.engine import Engine
-        eng = Engine(DSK or GAME, 1)
-        while eng.messages:
-            eng.back()
-        eng.hint()
-        self.assertIn("only Conspiracy", eng.messages[-1])
 
 
 @unittest.skipUnless(GAME, "needs the beta copy (kgb_beta)")

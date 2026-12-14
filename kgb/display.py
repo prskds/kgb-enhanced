@@ -475,6 +475,8 @@ class Display:
                 self.portrait_screen(out, eng, self._key[0])   # replies or narration over it
             if eng.messages:
                 self.message(out, eng, eng.messages[0])
+            elif eng.rewind is not None:
+                self.rewind_overlay(out, eng, mouse)
         if self._zoom:
             out.fill((0, 0, 0), (0, STRIP_Y, SCREEN_W, 9))    # the old room's name
         self.clock(out, eng)
@@ -492,6 +494,22 @@ class Display:
         if now is not None:
             self._last = out.copy()
         return out
+
+    def rewind_overlay(self, out, eng, mouse):
+        """Rewinding: the moment's line as it was shown, and on a moment play can go on from,
+        the port's "Continue from here" button (beige, like the menus)."""
+        line = eng.rewind_line()
+        if line:
+            self.message(out, eng, line)
+        if eng.rewind_continues() and not eng.menu:
+            from .engine import CONTINUE_BUTTON
+            x1, y1, x2, y2 = CONTINUE_BUTTON
+            w, h = x2 - x1 + 1, y2 - y1 + 1
+            pygame.draw.rect(out, PANEL, (x1, y1, w, h))
+            pygame.draw.rect(out, PANEL_EDGE, (x1, y1, w, h), 1)
+            pygame.draw.line(out, PANEL_LIGHT, (x1 + 1, y1 + 1), (x2 - 1, y1 + 1))
+            text = "Continue from here"
+            self.small.draw(out, text, x1 + (w - self.small.width(text)) // 2, y1 + 3, PANEL_TEXT)
 
     def _slot(self, out, eng):
         """The panel's middle slot as it is now (effects draw rooms without it)."""
@@ -879,7 +897,7 @@ class Display:
     def clock(self, surf, eng):
         """'4:04 PM' in POLH in the panel's black display (x 261-310, y 164-175): glyph 15 is the
         colon, 16-25 the digits, 13 'PM', 14 'AM'."""
-        _, hour, minute, _ = eng.vm.clock
+        _, hour, minute, _ = eng.shown_clock()            # while rewinding: the moment's time
         # The colon blinks: shown while bit 3 of the BIOS tick count is clear (KGBPRG 0x57e7),
         # about 0.44 s on, 0.44 s off. A still (no time) shows it.
         now = getattr(self, "_clock_now", None)

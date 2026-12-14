@@ -38,7 +38,7 @@ it, and the other chapters, load and run the same way but haven't been played th
 | Rooms, characters coming and going, door wipes, travel and chapter openings | done, timed against recordings of the original |
 | Verb pointer and right-click verb square | done |
 | Panel: settings menu (save, load, restart, quit), map, inventory screen, hourglass | done; saves use the port's own format |
-| Rewind button | outlined, not working yet |
+| Rewind button | done, plus the port's own "Continue from here" |
 | Music | Settings menu > Music > Sound: **Enhanced**, the default (the AdLib tunes, emulated: the game's driver and an OPL2 model, in the game's jukebox order; mixed in stereo with each voice in its own place and doubled by a second chip tuned slightly sharp), **Original** (the same tunes as the card played them, in mono), **MIDI** (the game's four MT-32 tunes sent to a MIDI device: a real MT-32 or an emulator's MIDI driver such as Munt gets them as they are, any other synth such as Windows' own gets them mapped to General MIDI sounds; not in the beta), or **Off** |
 | Sound effects | not started |
 | Conspiracy's full-motion video (`.BGF`) | out of scope |
@@ -82,15 +82,25 @@ touches: at 960x600 and up the menu text is drawn at your screen's resolution, b
 the narration with a thinner dark edge, and the red line above the panel has a block shadow; or Classic, the original look; background: textured
 or black; kept in
 `saves/options.json`), music, backtrack, restart, quit. The mouse wheel scrolls menus; a click
-outside a menu closes it. **Hints** (also the H key) are Conspiracy's own, from Rukov's father: the chapter
-script picks the one that fits and the port shows it as red narration. The floppy and beta releases carry
-no hint texts, so there the port says so.
+outside a menu closes it. **Hints** (also the H key) are the port's own, written for it and the same in
+all three releases: the port looks at where you are, what you carry and how far the chapter has got, and
+shows the hint that fits as red narration. Asking again for the same hint says more, up to a plain
+answer. They are listed by `py -3 -m kgb hints` and kept in one table in `kgb/hints.py`; chapter 1 is
+covered step by step, chapters 2 to 4 at their main turning points.
 
 **Warnings** are the port's own one-time nudges, so that missing something easy to overlook does not leave
 you in a game that can no longer be won: for example "You stop, suddenly feeling as though you forgot
 something." when you leave Golitsin's office without the matches (you stop; the next try goes through).
 They are listed by `py -3 -m kgb warnings` and kept in one table in `kgb/warnings.py`, where each is an
 entry to add or remove. Saved games remember which were given.
+
+**Rewind** (the button under the clock, or Backspace) looks back over the chapter, as in the original:
+the button splits into back and forward halves (also the arrow keys or the mouse wheel) that step through
+the lines said and the rooms seen, with the clock as it was; any other click, a right click or Esc comes
+back to the present. The port adds **Continue from here**: on a moment where the game was waiting for
+you, it plays on from there after you confirm, and everything after it is undone. The history starts
+with each chapter and is kept in saved games, but you can only continue from moments since the game
+was loaded (`kgb/rewind.py`).
 
 **Where the game files go:** copy your game folder (the one with `KGBPRG.EXE` or `CSPPRG.EXE` and
 `CHAP1.PAC`) into this folder, under any name; `conspiracy`, `kgb_disk` and `kgb_beta` are the usual ones

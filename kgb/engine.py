@@ -23,6 +23,7 @@ from .script import Script
 from .state import LEAVE
 from .vm import Hooks, Machine
 from .warnings import Warnings
+from .rewind import Journal, Moment
 
 SCREEN_W, SCREEN_H = 320, 200
 VIEW_H = 149                      # room viewport; the TAB panel fills the rest
@@ -112,10 +113,15 @@ def save_options(options):
     except OSError:
         pass
 # The red outline under the pointer (recording of the original): the hit table's rectangles, edges inclusive.
-# The last is rewind (entry 4, @0x5b4b: snapshots the player and chapter state into a buffer and
-# opens its own screen); the port outlines it but does not rewind yet.
+# The last is rewind (entry 4, @0x5b4b; see kgb/rewind.py).
 BUTTON_OUTLINES = [(5, 161, 62, 197), (69, 161, 126, 197), (138, 164, 203, 194), (215, 161, 251, 197),
                    (258, 178, 313, 197)]
+REWIND_BUTTON = BUTTON_OUTLINES[4]
+# While rewinding the button is cursor bank frame 14 (@0x5c84: 48 x 12 at 262,182), split into
+# back and forward halves; edges inclusive.
+REWIND_FRAME, REWIND_AT = 13, (262, 182)          # index in the bank (frame 14 counted from 1)
+REWIND_BACK, REWIND_FORWARD = (262, 182, 285, 193), (286, 182, 309, 193)
+CONTINUE_BUTTON = (212, 133, 315, 145)            # the port's "Continue from here" (view, bottom right)
 SETTINGS_BUTTON = (5, 161, 63, 198)
 MAP_BUTTON = (69, 161, 127, 198)
 SLOT = (139, 165, 203, 194)        # DS 0x274: the middle slot (x 139-202, y 165-193)
@@ -290,6 +296,8 @@ class Engine(Hooks):
         self._wait_line = None            # the wait's own line ("You wait…"): the clock runs under it
         self.waiting, self._tick_ms = False, 0.0   # the hourglass: the clock runs (tick)
         self.run_clock = False            # the window sets it: waits run on the clock
+        self.journal = Journal()          # what was shown, for the rewind button (kgb/rewind.py)
+        self.rewind = None                # while rewinding: the moment shown (index in the journal)
         self.load_chapter(chapter, room)
 
     # ---- chapter and rooms ----
@@ -317,6 +325,8 @@ class Engine(Hooks):
         self.visited = set()      # rooms seen: the map shows only these
         self.warnings = Warnings(self)                # the port's one-time nudges (kgb/warnings.py)
         self.warnings.start_chapter(chapter)
+        self.journal.reset()                          # the log starts with the chapter (@0x16a4)
+        self.rewind, self._new_lines = None, []
         self.choice_scroll = 0
         try:
             self.map_pack = Pack(self.game.read("MAP%d.PAC" % chapter))
@@ -374,10 +384,10 @@ class Engine(Hooks):
     def live_scene(self):
         return self.room.number, dict(self._present())
 
-    def screen_for(self, scene):
+    def screen_for(self, scene, dark=None):
         """The 8-bit frame of a room with these characters (room and panel, no overlays)."""
         room, here = scene
-        dark = self.darkness(room)
+        dark = self.darkness(room) if dark is None else dark
         key = (room, tuple(sorted(here.items())), dark)
         if key not in self._screens:
             if len(self._screens) > 32:
@@ -408,7 +418,10 @@ class Engine(Hooks):
         return 3 - (self.vm.cur_byte(0x48) & 1)
 
     def view_scene(self):
-        """What the view shows now: the scene of the message on screen, else the room as it is."""
+        """What the view shows now: the scene of the message on screen, else the room as it is
+        (while rewinding: the moment's)."""
+        if self.rewind is not None:
+            return self.rewind_moment().scene
         e = self.playing()
         if e:
             return e.scene
@@ -618,6 +631,103 @@ class Engine(Hooks):
             self.talk_with = None     # the answer is over (@0x0fdb shows only the replies offered)
         if not self._next_chapter():
             self.redraw()
+        self._log()
+
+    # ---- rewind (kgb/rewind.py) ----
+    def _log(self, changed=False):
+        """Into the journal: the lines just said, then the game waiting for the player (a turn,
+        which can be played on from) unless replies are open or the chapter is ending."""
+        clock = tuple(self.vm.clock)
+        lines, self._new_lines = self._new_lines, []
+        for m in lines:
+            scene = m.scene or self.live_scene()
+            self.journal.line(scene, self.darkness(scene[0]), clock, m, m.speaker)
+        if self.vm.choices() or self.vm.cur_byte(V.NEXT_CHAPTER) != self.chapter or self.finished:
+            return
+        scene = self.live_scene()
+        self.journal.turn(scene, self.darkness(scene[0]), clock, self._state, self._backtrack,
+                          changed or bool(lines))
+
+    def rewind_moment(self):
+        return self.journal[self.rewind] if self.rewind is not None else None
+
+    def start_rewind(self):
+        """The rewind button: the present is set aside and the last moment shown. Not while
+        text, replies, a menu or an effect is up (the panel does not answer then)."""
+        if not len(self.journal) or self.messages or self.choice_box() or self.saves_view or \
+                self.found or self._queue():
+            return False
+        self.mode, self.square, self.menu, self._menu_stack = None, None, None, []
+        self.waiting = False
+        self.rewind = len(self.journal) - 1
+        return True
+
+    def rewind_step(self, step):
+        if self.rewind is not None and not self.menu:
+            self.rewind = max(0, min(len(self.journal) - 1, self.rewind + step))
+
+    def end_rewind(self):
+        """Back to the present (@0x5c28: the game as it was set aside)."""
+        self.rewind, self.menu, self._menu_stack = None, None, []
+        self.redraw()
+
+    def rewind_continues(self):
+        """Play can go on from the moment shown: the game waited for the player there, and it
+        is not the present itself."""
+        m = self.rewind_moment()
+        return bool(m and m.resumable and self.rewind < len(self.journal) - 1)
+
+    def rewind_status(self, mouse):
+        r = self.button_at(*mouse) if mouse else None
+        if r == REWIND_BACK:
+            return "Back"
+        if r == REWIND_FORWARD:
+            return "Forward"
+        if r == CONTINUE_BUTTON:
+            return "Continue from here"
+        if self.menu:
+            return ""
+        m = self.rewind_moment()
+        return "%s (%d of %d)" % (self.room_name(m.scene[0]) or "Rewind", self.rewind + 1,
+                                   len(self.journal))
+
+    def rewind_line(self):
+        m = self.rewind_moment()
+        return Message(m.line, m.speaker) if m and m.line else None
+
+    def rewind_click(self, x, y):
+        def inside(r):
+            return r[0] <= x <= r[2] and r[1] <= y <= r[3]
+        m = self.rewind_moment()
+        if inside(REWIND_BACK):
+            self.rewind_step(-1)
+        elif inside(REWIND_FORWARD):
+            self.rewind_step(1)
+        elif self.rewind_continues() and inside(CONTINUE_BUTTON):
+            self.menu = ("Continue from here?", [
+                ("Yes: undo everything after this", False, self.continue_from_rewind),
+                ("No: keep looking", False, lambda: None)])
+            self.choice_scroll = 0
+        else:
+            self.end_rewind()
+        return True
+
+    def continue_from_rewind(self):
+        """The port's own: play goes on from the moment shown; what came after it is gone."""
+        i, m = self.rewind, self.rewind_moment()
+        if m is None or not m.resumable:
+            return False
+        state = m.state()
+        self.journal.cut(i)
+        kept = list(self.journal.moments)
+        self.rewind = None
+        self._restore(state, journal=kept)
+        self._backtrack = m.backtrack
+        return True
+
+    def shown_clock(self):
+        m = self.rewind_moment()
+        return m.clock if m else self.vm.clock
 
     # ---- saved games ----
     def save_path(self, slot):
@@ -678,6 +788,7 @@ class Engine(Hooks):
     def save_game(self, slot):
         os.makedirs(SAVE_DIR, exist_ok=True)
         state = self._state()
+        state["journal"] = self.journal.kept()        # the log goes in the save too (as in the original)
         try:
             state["thumb"] = self.thumbnail()
         except Exception:
@@ -708,9 +819,11 @@ class Engine(Hooks):
         are taken as this one's."""
         return info.get("edition", self.game.edition) == self.game.edition
 
-    def _restore(self, state):
+    def _restore(self, state, journal=None):
         """Saved game or backtrack point: the chapter, the script's memory, then the room, which
-        rolls down over the old screen (@0x1f38..0x1f61, the same for both)."""
+        rolls down over the old screen (@0x1f38..0x1f61, the same for both). The rewind journal:
+        `journal` when playing on from a rewind, a saved game's own, else the one so far."""
+        prior = list(self.journal.moments)
         self.carry = dict(state.get("carry_engine", {}))
         self.load_chapter(state["chapter"])
         self.vm.data[:] = state["data"]
@@ -725,6 +838,14 @@ class Engine(Hooks):
         self._seen = self.live_scene()
         self._mark_saves()
         self._music_flag()                           # @0x1f39
+        if journal is None:
+            journal = [Moment.from_kept(t) for t in state["journal"]] if "journal" in state else prior
+            self.journal.reset(journal)
+            self._new_lines = []
+            self._log(changed=True)                  # the game as loaded: a turn to play on from
+        else:
+            self.journal.reset(journal)
+            self._new_lines = []
         # The loaded room rolls down over the old screen (@0x1f61, driver entry 0xd4).
         self.tail_effects = [Effect("unroll", self._seen, to=self._seen)]
         return True
@@ -810,6 +931,7 @@ class Engine(Hooks):
         if self.tail_effects and not self.messages:   # not played yet: they come first
             m.effects[:0], self.tail_effects = self.tail_effects, []
         self.messages.append(m)
+        self._new_lines.append(m)
 
     def _fill(self, text):
         if self.subject:
@@ -1127,6 +1249,7 @@ class Engine(Hooks):
         stop = self.warnings.leaving(self.vm.room, link)
         if stop:                                      # the port's warning: the player stops
             self._message(stop)
+            self._log()
             return
         said = len(self.messages)
         self.vm.use_door(link)
@@ -1486,20 +1609,26 @@ class Engine(Hooks):
         self._next_chapter()
 
     def hint(self):
-        """A word from Rukov's father (kgb/hints.py), as red narration."""
+        """The port's own hint for the game as it stands (kgb/hints.py), as red narration: the
+        same hint asked again says more."""
         from .hints import Hints
-        if not hasattr(self, "hints"):
-            self.hints = Hints(self.game)
+        if getattr(self, "hints", None) is None or self.hints.chapter != self.chapter:
+            self.hints = Hints(self)
         self.menu, self._menu_stack = None, []
-        self._piece(self.hints.ask(self), False, 0)
+        logged = len(self._new_lines)
+        self._piece(self.hints.ask(), False, 0)
+        del self._new_lines[logged:]                  # a hint is not part of the story (rewind)
 
     def _quit(self):
         self.menu, self._menu_stack = None, []
         self.finished = True
 
     def scroll(self, steps):
-        """The mouse wheel: scroll the menu or the box of found items (down for steps > 0)."""
-        if self.saves_view:
+        """The mouse wheel: scroll the menu or the box of found items (down for steps > 0);
+        while rewinding, step through the moments (down = later)."""
+        if self.rewind is not None and not self.menu:
+            self.rewind_step(1 if steps > 0 else -1)
+        elif self.saves_view:
             self.saves_view["scroll"] = max(0, self.saves_view["scroll"] + steps)
             self.saves_rows()                         # clamps it
         elif self.found_box():
@@ -1724,7 +1853,8 @@ class Engine(Hooks):
         """(bank, frame, colour shift, centred) of the mouse pointer (sub_571e)."""
         if self.found_box():
             return self.cursors, V.TAKE, 0, True      # state 3: the word of [0x28e] = 9 everywhere
-        if mouse[1] >= VIEW_H or self.saves_view or self.choice_box() or self.menu:
+        if mouse[1] >= VIEW_H or self.saves_view or self.choice_box() or self.menu or \
+                self.rewind is not None:
             return self.cursors, CURSOR_ARROW, 0, False
         if self.vm.carrying or self.held:
             n = 18 if self.vm.carrying else self.vm.get((0x7E << 8) | self.held)
@@ -1778,6 +1908,8 @@ class Engine(Hooks):
     def status(self, mouse):
         """What a left click would do, like the game's status line: 'Inspect the port.'
         ('Talk to the young woman.' while the replies are shown)."""
+        if self.rewind is not None:
+            return self.rewind_status(mouse)
         if self.found_box():
             hit = self.found_at(*mouse) if mouse else None   # 0x2c0f: "Take the …"
             return self._take_text(hit[0]) if hit else ""
@@ -1799,6 +1931,8 @@ class Engine(Hooks):
             return True
         if self.saves_view:
             return self.saves_click(x, y)
+        if self.rewind is not None and not self.menu:
+            return self.rewind_click(x, y)
         if self.square:
             return self.square_click(x, y)
         if self.messages:
@@ -1839,6 +1973,10 @@ class Engine(Hooks):
             self.mode = None
             self.pass_time(run=self.run_clock)
             return True
+        r = REWIND_BUTTON
+        if r[0] <= x <= r[2] and r[1] <= y <= r[3]:
+            self.start_rewind()
+            return True
         if inside(SETTINGS_BUTTON):
             self.mode = None
             self.choice_scroll = 0
@@ -1867,6 +2005,8 @@ class Engine(Hooks):
     def right_click(self, x, y):
         """Open the verb square around the mouse (closing it if open); while text or a menu
         is up, the same as back()."""
+        if self.rewind is not None:
+            return self.back()
         if self.square:
             self.square = None
             return True
@@ -1880,6 +2020,13 @@ class Engine(Hooks):
 
     def button_at(self, x, y):
         """The panel button under the pointer (its outline rectangle), or None."""
+        if self.rewind is not None:
+            if self.menu:
+                return None
+            buttons = [REWIND_BACK, REWIND_FORWARD]
+            if self.rewind_continues():
+                buttons.append(CONTINUE_BUTTON)
+            return next((r for r in buttons if r[0] <= x <= r[2] and r[1] <= y <= r[3]), None)
         if self.messages or self.square or self.menu or self.found or self.saves_view or \
                 self.choice_box():
             return None               # nothing but the panel answers while it is up (recording)
@@ -1930,6 +2077,9 @@ class Engine(Hooks):
             self.menu = self._menu_stack.pop() if self._menu_stack else None   # up a level
             self.choice_scroll = 0
             return True
+        if self.rewind is not None:
+            self.end_rewind()
+            return True
         if self.menu_parent is not None:
             self.menu_parent = None
             return True
@@ -1953,6 +2103,13 @@ class Engine(Hooks):
         Text, menus and the cursor go on top in RGB (kgb/display.py)."""
         if self.vm.room == self.room.number:
             self.visited.add(self.room.number)
+        m = self.rewind_moment()
+        if m:                                         # a moment of the past, the rewind halves
+            buf = bytearray(self.screen_for(m.scene, m.dark))
+            self._draw_slot(buf, bytes(buf[:SCREEN_W * VIEW_H]))
+            if REWIND_FRAME < len(self.cursors):
+                self._blit8(buf, self.cursors[REWIND_FRAME], *REWIND_AT)
+            return buf
         buf = bytearray(self.screen_for(self.view_scene()))
         room_view = bytes(buf[:SCREEN_W * VIEW_H])
         if self.mode:
@@ -2316,6 +2473,13 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                         eng.quit_prompt = now + QUIT_PROMPT_MS   # "Press Esc again to quit."
                     else:
                         eng.quit_prompt = 0
+                elif eng.rewind is not None:          # rewinding: the arrows step, others return
+                    if ev.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                        eng.rewind_step(-1 if ev.key == pygame.K_LEFT else 1)
+                    elif ev.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_BACKSPACE):
+                        eng.back()
+                elif ev.key == pygame.K_BACKSPACE:
+                    eng.start_rewind()
                 elif ev.key in (pygame.K_SPACE, pygame.K_RETURN):
                     eng.back()
                 elif ev.key == pygame.K_w:

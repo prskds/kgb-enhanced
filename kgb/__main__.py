@@ -148,7 +148,8 @@ def main(argv=None):
                            ("export-images", "write all images as PNG"),
                            ("export-text", "write all dialogue as UTF-8 text"),
                            ("script", "write a readable listing of a chapter's script"),
-                           ("warnings", "list the port's one-time warnings (kgb/warnings.py)")):
+                           ("warnings", "list the port's one-time warnings (kgb/warnings.py)"),
+                           ("hints", "list the port's hints (kgb/hints.py)")):
         sp = sub.add_parser(name, help=helptext)
         sp.add_argument("game", nargs="?", help="game folder (containing CSPPRG.EXE or KGBPRG.EXE)")
         if name.startswith("export"):
@@ -174,6 +175,12 @@ def main(argv=None):
         print("%d warnings (add or remove them in kgb/warnings.py):\n" % len(WARNINGS))
         for w in WARNINGS:
             print(describe(w) + "\n")
+        return 0
+    if cmd == "hints":
+        from .hints import HINTS, describe
+        print("%d hints (add or remove them in kgb/hints.py):\n" % len(HINTS))
+        for h in HINTS:
+            print(describe(h) + "\n")
         return 0
     path = getattr(args, "game", None) or guess_game_dir()
     if cmd == "play":
