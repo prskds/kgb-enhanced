@@ -5,6 +5,9 @@ kgb_export/
 build/
 
 # The original game files: copyrighted, and too large for git
+conspiracy/
+kgb_disk/
+kgb_beta/
 kgb_original*/
 
 # Generated script listings contain the game's dialogue (recreate with: py -3 -m kgb script)
@@ -20,3 +23,6 @@ saves/
 
 # Notes collected from third-party walkthroughs (kept locally only)
 docs/WALKTHROUGH.md
+
+# Working files: tools, models, experiments (never committed)
+scratch/

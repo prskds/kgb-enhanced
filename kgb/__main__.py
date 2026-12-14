@@ -9,8 +9,17 @@ from .gamefiles import GameDir, GameNotFound, project_game_dirs
 
 
 def guess_game_dir():
-    """KGB_DIR, then the project's kgb_original* folders (Conspiracy first), then C:\\KGB, then cwd."""
-    for c in [os.environ.get("KGB_DIR")] + project_game_dirs() + [r"C:\KGB", os.getcwd()]:
+    """KGB_DIR, then the copy chosen in the settings (Game files), then the game copies in the
+    project (Conspiracy, then the floppy disks, then the beta), then C:\\KGB, then cwd."""
+    chosen = None
+    try:
+        from .engine import load_options
+        from .gamefiles import PROJECT_DIR
+        folder = load_options().get("copy")
+        chosen = os.path.join(PROJECT_DIR, folder) if folder else None
+    except Exception:
+        pass
+    for c in [os.environ.get("KGB_DIR"), chosen] + project_game_dirs() + [r"C:\KGB", os.getcwd()]:
         if c and os.path.isdir(c):
             try:
                 return GameDir(c).root
@@ -130,7 +139,7 @@ def cmd_script(game, args):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="python -m kgb", description="KGB (1992) / Conspiracy tools")
+    p = argparse.ArgumentParser(prog="python -m kgb", description="KGB / Conspiracy tools")
     sub = p.add_subparsers(dest="cmd")
     for name, helptext in (("play", "run the game engine (default; work in progress)"),
                            ("view", "open the data viewer"),
@@ -153,6 +162,10 @@ def main(argv=None):
                             help="start in this room (default: where the chapter starts)")
             sp.add_argument("--debug", action="store_true", help="outline zones (toggle with F1)")
             sp.add_argument("--screenshot", help="render one frame to this PNG and exit")
+            sp.add_argument("--no-music", action="store_true", help="play without music")
+            sp.add_argument("--window", action="store_true", help="play in a window, not full screen")
+            sp.add_argument("--no-title", action="store_true",
+                            help="start without the logo, the title and the credits")
     args = p.parse_args(argv)
     cmd = args.cmd or "play"
     path = getattr(args, "game", None) or guess_game_dir()
@@ -166,7 +179,10 @@ def main(argv=None):
             print("The game needs pygame:  py -3 -m pip install pygame-ce\n(%s)" % e)
             return 2
         return engine.run(path, getattr(args, "chapter", 1), getattr(args, "room", None),
-                          getattr(args, "debug", False), getattr(args, "screenshot", None))
+                          getattr(args, "debug", False), getattr(args, "screenshot", None),
+                          music=not getattr(args, "no_music", False),
+                          fullscreen=False if getattr(args, "window", False) else None,
+                          title=not getattr(args, "no_title", False))
     if cmd == "view":
         try:
             from . import viewer

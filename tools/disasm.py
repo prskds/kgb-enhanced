@@ -194,8 +194,13 @@ def main(argv=None):
     p.add_argument("--file", help="disassemble this file (e.g. an unpacked driver) instead of KGBPRG.EXE")
     args = p.parse_args(argv)
     if args.game is None:
-        from kgb.gamefiles import DEFAULT_GAME_DIR
-        args.game = DEFAULT_GAME_DIR
+        # the packed KGBPRG.EXE of the beta (Conspiracy ships the same file; the disk release's
+        # is a different, unpacked build)
+        from kgb.gamefiles import BETA, CONSPIRACY, find_game
+        g = find_game(BETA) or find_game(CONSPIRACY)
+        if g is None:
+            p.error("no beta or Conspiracy copy found; pass --game")
+        args.game = g.root
     img = load_image(args.game)
     if args.file:
         with open(args.file, "rb") as f:

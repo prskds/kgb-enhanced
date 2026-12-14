@@ -13,7 +13,8 @@ Room placement list (drawn by KGBPRG 0x69e0):
     u16 sprite: frame bits 0-6, bank bits 7-9, bit 11 hidden, bits 12-15 colour offset (x16),
     u16 attr:   bits 0-2 rows-1, bits 3-5 columns-1, bits 6-7 shade table,
                 bit 8 double rows (alternate v-flip), bit 9 double columns (alternate h-flip),
-                bits 10-13 unknown, bit 14 v-flip, bit 15 h-flip.
+                bits 10-13 shrink s (the frame is drawn at (16 - s) / 16 size, KGBPRG 0x6bbd),
+                bit 14 v-flip, bit 15 h-flip.
 
 Zone list: 6-byte records x1/2, x2/2, y1, y2, u16 action; ends at the next room's offset.
     action 0xff00 | n = link n (a door or a room object; see kgb/state.py),
@@ -61,9 +62,41 @@ def parse_bank(b):
     return out
 
 
+def _kept(n, step):
+    """Which of n source pixels (or rows) KGBPRG 0x6bbd keeps when it shrinks a frame: a running
+    total starts at 0x100; a pixel is kept when the total has reached 0x100 (which is then taken
+    off), and every pixel adds `step`."""
+    acc, out = 0x100, []
+    for i in range(n):
+        if acc >= 0x100:
+            acc &= 0xff
+            out.append(i)
+        acc += step
+    return out
+
+
+def shrink(spr, s):
+    """The frame as the room renderer draws it with shrink s (layout attr bits 10-13): step
+    256 - 16 s, new size ((n - 1) * step >> 8) + 1."""
+    step = 256 - 16 * s
+    w = ((spr.w - 1) * step >> 8) + 1
+    h = ((spr.h - 1) * step >> 8) + 1
+    xs = _kept(spr.stride, step)[:w]
+    ys = _kept(spr.h, step)[:h]
+    st, px = spr.stride, spr.pixels
+    stride = (w + 1) & ~1
+    out = bytearray(stride * h)
+    for k, y in enumerate(ys):
+        row = y * st
+        o = k * stride
+        for j, x in enumerate(xs):
+            out[o + j] = px[row + x]
+    return Sprite(w, h, bytes(out))
+
+
 class Part:
     __slots__ = ("x", "y", "bank", "frame", "hidden", "color", "rows", "cols", "shade",
-                 "alt_v", "alt_h", "vflip", "hflip", "sprite_word", "attr")
+                 "alt_v", "alt_h", "vflip", "hflip", "sprite_word", "attr", "shrink")
 
     def __init__(self, rec):
         x, y, s, a = struct.unpack("<BBHH", rec)
@@ -79,6 +112,7 @@ class Part:
         self.shade = (a >> 6) & 3
         self.alt_v = bool(a & 0x100)
         self.alt_h = bool(a & 0x200)
+        self.shrink = (a >> 10) & 0xf
         self.vflip = bool(a & 0x4000)
         self.hflip = bool(a & 0x8000)
         if self.alt_v:
@@ -135,11 +169,18 @@ class Pack:
     def room_count(self):
         return self.layout[0] if self.layout else 0
 
-    def sprite(self, bank, frame):
+    def sprite(self, bank, frame, shrunk=0):
         try:
-            return self.banks[bank][frame]
+            spr = self.banks[bank][frame]
         except IndexError:
             return None
+        if not shrunk or spr is None:
+            return spr
+        key = (bank, frame, shrunk)
+        cache = self.__dict__.setdefault("_shrunk", {})
+        if key not in cache:
+            cache[key] = shrink(spr, shrunk)
+        return cache[key]
 
     def zones(self, number):
         b = self.zone_block
@@ -165,13 +206,48 @@ class Pack:
         return Room(number, clip, parts, self.zones(number))
 
 
-def draw_part(screen, pack, part, clip, stride=320):
-    """Composite one placement onto an 8-bit screen buffer (index 0 transparent)."""
+_SHADES = {}
+
+
+def shade_tables(palette):
+    """The graphics driver's darkening tables (KGBMCGA 0x13d2), built from the game palette
+    ((r, g, b) 8-bit, made from 6-bit VGA values): table s - 1 maps each colour to the palette
+    entry nearest to it at (8 - s) / 8 brightness, s = 1..4 (shadow parts use the first three,
+    a dark room the last two). Nearest = least |dr| + |dg| + |db| over the 6-bit values; on a
+    tie the later entry wins, an exact match ends the search (0x155e)."""
+    key = tuple(tuple(c) for c in palette)
+    if key not in _SHADES:
+        six = [(r >> 2, g >> 2, b >> 2) for r, g, b in key]
+
+        def nearest(r, g, b):
+            best, at = 0x100, 0
+            for i, (pr, pg, pb) in enumerate(six):
+                d = abs(pr - r) + abs(pg - g) + abs(pb - b)
+                if d <= best:
+                    best, at = d, i
+                    if not d:
+                        break
+            return at
+
+        _SHADES[key] = [bytes(nearest(r * k >> 3, g * k >> 3, b * k >> 3) for r, g, b in six)
+                        for k in (7, 6, 5, 4)]
+    return _SHADES[key]
+
+
+def draw_part(screen, pack, part, clip, stride=320, shades=None):
+    """Composite one placement onto an 8-bit screen buffer (index 0 transparent). A part with a
+    shade table darkens what is under its opaque pixels instead of drawing them (KGBMCGA 0xe78);
+    without `shades` such a part is left out."""
     if part.hidden:
         return
-    spr = pack.sprite(part.bank, part.frame)
+    spr = pack.sprite(part.bank, part.frame, part.shrink)
     if spr is None:
         return
+    table = None
+    if part.shade:
+        if shades is None:
+            return
+        table = shades[part.shade - 1]
     cx1, cy1, cx2, cy2 = clip
     hflip, vflip = part.hflip, part.vflip
     y = part.y
@@ -179,7 +255,11 @@ def draw_part(screen, pack, part, clip, stride=320):
         x = part.x
         hf = hflip
         for c in range(part.cols):
-            _blit(screen, stride, spr, x, y, hf, vflip, part.color, clip)
+            # KGBPRG 0x6b5a steps a mirrored odd-width tile 1 left; the driver draws a mirrored
+            # sprite over its even stride, 1 right: the tile stays, the ones after it move left
+            odd = hf and spr.w & 1
+            x -= odd
+            _blit(screen, stride, spr, x + odd, y, hf, vflip, part.color, clip, table)
             x += spr.w
             if part.alt_h:
                 hf = not hf
@@ -188,7 +268,7 @@ def draw_part(screen, pack, part, clip, stride=320):
             vflip = not vflip
 
 
-def _blit(screen, stride, spr, x0, y0, hflip, vflip, color, clip):
+def _blit(screen, stride, spr, x0, y0, hflip, vflip, color, clip, table=None):
     cx1, cy1, cx2, cy2 = clip
     w, h, st, px = spr.w, spr.h, spr.stride, spr.pixels
     for yy in range(h):
@@ -203,16 +283,24 @@ def _blit(screen, stride, spr, x0, y0, hflip, vflip, color, clip):
                 continue
             c = px[row + (w - 1 - xx if hflip else xx)]
             if c:
-                screen[base + sx] = (c + color) & 0xff
+                if table is None:
+                    screen[base + sx] = (c + color) & 0xff
+                else:
+                    screen[base + sx] = table[screen[base + sx]]
 
 
-def render_room(pack, number, screen=None, hide=(), show=()):
+def render_room(pack, number, screen=None, hide=(), show=(), palette=None, dark=0, bottom=200):
     """Draw a room. Characters are parts of the room's layout that the game hides or shows by
     sprite number (bank << 7 | frame, the low 10 bits of the part's sprite word; KGBPRG 0x45c2
-    shows, 0x45c7 hides): `hide` and `show` are sets of those numbers."""
+    shows, 0x45c7 hides): `hide` and `show` are sets of those numbers. `palette` (the game
+    palette, 8-bit RGB) is needed for shadow parts; without it they are left out.
+    `dark` (needs the palette): 0, or the shade table that dims the whole room afterwards, as
+    KGBPRG 0x698b does for an unlit room (3 = half brightness, 2 = 5/8 while a match burns);
+    `bottom` keeps that off the rows below the room's view."""
     room = pack.room(number)
     if screen is None:
         screen = bytearray(320 * 200)
+    shades = shade_tables(palette) if palette is not None else None
     for p in room.parts:
         sid = p.sprite_word & 0x3FF
         if sid in show:
@@ -220,8 +308,20 @@ def render_room(pack, number, screen=None, hide=(), show=()):
                 p = _shown(p)
         elif sid in hide:
             continue
-        draw_part(screen, pack, p, room.clip)
+        draw_part(screen, pack, p, room.clip, shades=shades)
+    if dark and shades:
+        x1, y1, x2, y2 = room.clip
+        darken(screen, (x1, y1, x2, min(y2, bottom)), shades[dark])
     return room, screen
+
+
+def darken(screen, rect, table, stride=320):
+    """Pass every pixel of a rectangle (x2, y2 exclusive) through a shade table (KGBMCGA entry
+    29 @0x133b)."""
+    x1, y1, x2, y2 = rect
+    for y in range(max(0, y1), y2):
+        row = y * stride
+        screen[row + x1:row + x2] = bytes(screen[row + x1:row + x2]).translate(table)
 
 
 def _shown(part):

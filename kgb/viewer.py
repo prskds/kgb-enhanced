@@ -190,7 +190,7 @@ class DialogueTab(ttk.Frame):
 class App:
     def __init__(self, root, game):
         self.root = root
-        root.title("KGB (1992) data viewer - %s" % game.root)
+        root.title("KGB data viewer - %s (%s)" % (game.root, game.edition))
         menu = tk.Menu(root)
         filem = tk.Menu(menu, tearoff=0)
         filem.add_command(label="Open game folder...", command=self.open_folder)

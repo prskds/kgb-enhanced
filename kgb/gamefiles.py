@@ -1,7 +1,10 @@
 """Locate and load the original game files (case-insensitive, Windows or Linux).
 
-Two editions are recognised: KGB (1992 floppy, KGBPRG.EXE, chapters 1-3) and the expanded CD release
-Conspiracy (CSPPRG.EXE, chapters 1-4). Their data files share the same formats."""
+Three releases are recognised, from their files alone (the folder's name does not matter):
+  CONSPIRACY  Conspiracy, the CD release (CSPPRG.EXE; chapters 1-4, several languages)
+  DISK        KGB on floppy disks (KGBPRG.EXE with chapter 4; cursors in SPRA.ANC)
+  BETA        an earlier KGB (KGBPRG.EXE, chapters 1-3, English and French; cursors in SPRITES.ANC)
+Their data files share the same formats."""
 import os
 import re
 import struct
@@ -12,26 +15,68 @@ from .text import PhraseBook
 
 SCREEN_W, SCREEN_H = 320, 200
 
-# The original game files shipped alongside this project (kgb-py/kgb_original).
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_GAME_DIR = os.path.join(PROJECT_DIR, "kgb_original")
 
 PROGRAMS = ("CSPPRG.EXE", "KGBPRG.EXE")   # Conspiracy first: it is the complete game
 
+CONSPIRACY, DISK, BETA = "Conspiracy (CD)", "KGB (floppy disks)", "KGB (beta)"
+EDITIONS = (CONSPIRACY, DISK, BETA)       # the order a folder is preferred in
+
+
+def edition_of(names):
+    """Which release a folder holds, from its (upper-case) file names; None if it is no game."""
+    if "CHAP1.PAC" not in names or not names & set(PROGRAMS):
+        return None
+    if "CSPPRG.EXE" in names:
+        return CONSPIRACY
+    return DISK if "CHAP4.PAC" in names else BETA
+
+
+def _folder_edition(path):
+    try:
+        return edition_of({n.upper() for n in os.listdir(path)})
+    except OSError:
+        return None
+
 
 def project_game_dirs():
-    """Game folders inside the project (kgb_original*), Conspiracy copies first."""
+    """Game folders in the project (any name; one level down too, as an unzipped copy often has its
+    own folder inside), the most complete release first: Conspiracy, then the disks, then the beta."""
     found = []
     for name in sorted(os.listdir(PROJECT_DIR)):
         full = os.path.join(PROJECT_DIR, name)
-        if name.lower().startswith("kgb_original") and os.path.isdir(full):
-            try:
-                upper = {n.upper() for n in os.listdir(full)}
-            except OSError:
-                continue
-            if "CHAP1.PAC" in upper and upper & set(PROGRAMS):
-                found.append((0 if "CSPPRG.EXE" in upper else 1, full))
+        if not os.path.isdir(full) or name.startswith(".") or name == "__pycache__":
+            continue
+        try:
+            inner = sorted(os.path.join(full, n) for n in os.listdir(full)
+                           if os.path.isdir(os.path.join(full, n)))
+        except OSError:
+            continue
+        for path in [full] + inner:
+            ed = _folder_edition(path)
+            if ed:
+                found.append((EDITIONS.index(ed), path))
+                break
     return [p for _, p in sorted(found)]
+
+
+def project_copies():
+    """[(path, edition)] of every game copy in the project, the most complete release first."""
+    return [(p, _folder_edition(p)) for p in project_game_dirs()]
+
+
+def find_game(edition=None):
+    """A GameDir: KGB_DIR if it is set, else the best copy in the project; with `edition`, only a
+    copy of that release. None if there is none."""
+    env = os.environ.get("KGB_DIR")
+    for path in ([env] if env else []) + project_game_dirs():
+        try:
+            game = GameDir(path)
+        except (GameNotFound, OSError):
+            continue
+        if edition in (None, game.edition):
+            return game
+    return None
 
 
 class GameNotFound(Exception):
@@ -73,7 +118,15 @@ class GameDir:
         self.root = find_root(path)
         self._files = {n.upper(): os.path.join(self.root, n) for n in os.listdir(self.root)}
         self._cache = {}
-        self.edition = "Conspiracy" if self.has("CSPPRG.EXE") else "KGB (1992)"
+        self.edition = edition_of(set(self._files))
+
+    def cursor_bank(self):
+        """The bank with the pointers and panel pieces: SPRITES.ANC, or SPRA.ANC in the floppy
+        release (SPRx by language; Conspiracy has both, SPRITES being the KGB one)."""
+        for name in ("SPRITES", "SPRA"):
+            if self.has(name + ".ANC"):
+                return self.load_bank(name)
+        raise FileNotFoundError("SPRITES.ANC")
 
     def chapter_numbers(self):
         """Chapters whose room pack (CHAPn.PAC) is present: 1-3 for KGB 1992, 1-4 for Conspiracy."""
@@ -176,7 +229,7 @@ class GameDir:
     def title_bank(self):
         """POLTIT.ANC with KGB's own title: frame 0 reads "KGB" (112 wide) in the 1992 copies and
         "CONSPIRACY" (318 wide) on the CD. The port shows KGB's, so a CD copy borrows the frames
-        from a 1992 copy in the project when there is one."""
+        from a floppy or beta copy in the project when there is one."""
         frames = self.load_bank("POLTIT")
         if frames and frames[0].w > 200:
             for other in project_game_dirs():
@@ -194,9 +247,16 @@ class GameDir:
         whose function at vector [0x3f0] returns it from a table of four word offsets (the
         module is loaded at offset 0x100) that sits right before the first sentence."""
         n = "AUFDS".find(lang or "A")
-        name = "LANG%d.SQX" % n if n >= 0 and self.has("LANG%d.SQX" % n) else "LANG0.SQX"
-        if not self.has(name):
-            return ""
+        # the floppy release ships only LANG1.SQX (its English one); use whichever is there
+        names = ["LANG%d.SQX" % n, "LANG0.SQX"] + ["LANG%d.SQX" % i for i in range(1, 10)]
+        for name in dict.fromkeys(names):
+            if self.has(name):
+                text = self._chapter_sentence(name, chapter)
+                if text:
+                    return text
+        return ""
+
+    def _chapter_sentence(self, name, chapter):
         d, _ = decompress_a(self.read(name), 2)
         for p in range(0, len(d) - 8):
             offs = [o - 0x100 for o in struct.unpack_from("<4H", d, p)]

@@ -101,12 +101,22 @@ class PhraseBook:
         return out.decode("latin1")
 
     def get(self, i, with_commands=False):
-        """Decode phrase i. Placeholders appear as <ffc>-style tokens (filled at runtime by the game)."""
+        """Decode phrase i. Placeholders appear as <ffc>-style tokens (filled at runtime by the game).
+        An unused slot is empty: the German files of chapters 3 and 4 point them at offset 0 (the
+        other languages at a filler phrase)."""
+        if not self.used(i):
+            return ("", []) if with_commands else ""
         return self.at(self.table[i], with_commands)
 
-    def at(self, offset, with_commands=False):
+    def used(self, i):
+        """Whether phrase slot i holds a phrase (its offset lies past the offset table)."""
+        return self.table[i] >= 2 * len(self.table)
+
+    def at(self, offset, with_commands=False, inline=False):
         """Decode the phrase bitstream at a byte offset in the PHZ file. Choice texts (dialogue
-        answers, actions) are stored after the indexed phrases and referenced this way."""
+        answers, actions) are stored after the indexed phrases and referenced this way. With
+        `inline`, command tokens stay in the text as {cmd:xxxx} (KGBPRG 0x3f6e prints a
+        variable there: 0x10ad + k a saved game's description, other refs as a number)."""
         B = _Bits(self.phz, offset)
         out, cmds = [], []
 
@@ -119,8 +129,10 @@ class PhraseBook:
         def word(nbits, space):
             cap = B.bit()
             ref = B.bits(nbits)
-            if ref == cmd:                   # command token: 16 extra bits (meaning unknown)
+            if ref == cmd:                   # command token: 16 extra bits, a variable to print
                 cmds.append(B.bits(16))
+                if inline:
+                    out.append("{cmd:%04x}" % cmds[-1])
                 return "mid"
             if ref & mask >= first_ph:       # runtime placeholder
                 out.append("<%03x>" % (ref & mask))

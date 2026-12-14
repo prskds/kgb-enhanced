@@ -5,12 +5,12 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from kgb.gamefiles import GameDir, project_game_dirs  # noqa: E402
+from kgb.gamefiles import CONSPIRACY, GameDir, project_game_dirs  # noqa: E402
 from kgb.script import (Cond, Script, listing, op_text, parse_conds, parse_ops,  # noqa: E402
                         var_name)
 
 GAMES = [GameDir(p) for p in project_game_dirs()]
-CSP = next((g for g in GAMES if g.edition == "Conspiracy"), None)
+CSP = next((g for g in GAMES if g.edition == CONSPIRACY), None)
 
 
 class Decoding(unittest.TestCase):

@@ -1,6 +1,6 @@
 """Unpack an LZEXE 0.91 packed DOS executable (KGBPRG.EXE). Development aid only.
 
-    py -3 tools/unlzexe.py kgb_original/KGBPRG.EXE out.bin
+    py -3 tools/unlzexe.py kgb_beta/KGBPRG.EXE out.bin
 
 The output is the raw load image (no MZ header, relocations not applied: segment
 constants in the code are relative to the load segment, e.g. DS = 0x705 -> offset 0x7050).

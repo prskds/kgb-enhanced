@@ -7,8 +7,10 @@ import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-_DEFAULT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "kgb_original")
-PATH = os.environ.get("KGB_DIR") or (_DEFAULT if os.path.isdir(_DEFAULT) else None)
+from kgb.gamefiles import find_game  # noqa: E402
+
+_GAME = find_game()
+PATH = _GAME.root if _GAME else None
 
 
 class W(object):
@@ -81,7 +83,7 @@ def install_fake_tk():
                         "tkinter.messagebox": mb})
 
 
-@unittest.skipUnless(PATH, "set KGB_DIR")
+@unittest.skipUnless(PATH, "no game copy found (put one in the project, or set KGB_DIR)")
 class ViewerSmoke(unittest.TestCase):
     def test_builds_and_renders(self):
         install_fake_tk()

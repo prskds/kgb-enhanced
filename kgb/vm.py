@@ -30,7 +30,10 @@ END_CODE = 0x39
 NEXT_CHAPTER = 0x3A       # set to leave the chapter: a chapter number, or 252 new game,
                           # 253 restore, 254 restart this chapter, 255 quit (main loop @0x002b)
 CARRY = 0x67              # the byte one chapter hands the next (with next_chapter)
-MUSIC = 0x3B              # writing it starts a music track (set_var @0x3909)
+BACKTRACK = 0x34          # writing it keeps the game as it is now in memory (@0x3a50 -> sub_1e51);
+                          # next_chapter 253 goes back there (sub_1f8f)
+SOUND = 0x52              # bit 0 music on, bit 4 sound on (the settings menu); writing it
+                          # starts the next tune or stops the music (set_var @0x395d)
 VERB = 0x46               # the verb being performed; sections 1-4 dispatch on it
 TALK_FLAG = 0x44          # set by the Talk handler: the program then opens the talk menu
 
@@ -84,8 +87,13 @@ class Hooks:
     def travel(self, room):
         self.log.append(("travel", room))
 
-    def music(self, track):
-        self.log.append(("music", track))
+    def music(self, flags):
+        """cur[0x52] was written (the settings menu): bit 0 music on."""
+        self.log.append(("music", flags))
+
+    def backtrack_point(self):
+        """cur[0x34] was written: keep the game as it is now, to come back to after a failure."""
+        self.log.append(("backtrack_point",))
 
     def move(self, *args):
         self.log.append(("move", args))
@@ -237,8 +245,10 @@ class Machine:
             d[c + CUR_ROOM] = value
             self._load_room()
             self.hooks.travel(value)
-        elif off == MUSIC:
+        elif off == SOUND:
             self.hooks.music(value)
+        elif off == BACKTRACK:
+            self.hooks.backtrack_point()
         elif off == NEXT_CHAPTER and value <= 200:
             # @0x3a30: cur[0x67] is handed to chapter `value` (start_chapter puts it back, @0x16ad)
             self.carry[value] = d[c + CARRY]
@@ -633,6 +643,12 @@ class Machine:
                             struct.unpack_from("<H", d, p + 4)[0], kids))
             p += 6
         return out
+
+    def must_answer(self):
+        """True while an offered choice has flag 0x10 (sub_26d0): the panel cannot be closed,
+        by right click or by its square, until one is picked (Vovlov asking for the codename)."""
+        d = self.data
+        return any(d[p + 1] & 0x80 and d[p + 1] & 0x10 for p in range(CHOICE_BASE, self.h[15], 6))
 
     def choose(self, entry):
         """Pick an offered choice: runs its handler (after clearing the list, like every script run).

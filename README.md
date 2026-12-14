@@ -33,13 +33,14 @@ it, and the other chapters, load and run the same way but haven't been played th
 
 | Area | State |
 |---|---|
-| File formats: decompression, images, palettes, sprites, fonts, room packs, dialogue | done for both editions |
+| File formats: decompression, images, palettes, sprites, fonts, room packs, dialogue | done for all three releases |
 | Chapter scripts: variables, events, the clock, conversations, choices | runs the original scripts; chapter 1 played up to day 2 |
 | Rooms, characters coming and going, door wipes, travel and chapter openings | done, timed against recordings of the original |
 | Verb pointer and right-click verb square | done |
 | Panel: settings menu (save, load, restart, quit), map, inventory screen, hourglass | done; saves use the port's own format |
 | Rewind button | outlined, not working yet |
-| Sound and music | not started |
+| Music | Settings menu > Music: **Original** (the AdLib tunes, emulated: the game's driver and an OPL2 model, in the game's jukebox order), **MT-32** (the game's four MT-32 tunes sent to a MIDI device: a real MT-32 or an emulator's MIDI driver such as Munt gets them as they are, any other synth such as Windows' own gets them mapped to General MIDI sounds; not in the beta), or **Off** |
+| Sound effects | not started |
 | Conspiracy's full-motion video (`.BGF`) | out of scope |
 | German and Spanish accented letters | not mapped yet |
 
@@ -60,21 +61,57 @@ Then:
 ```
 py -3 -m kgb play                   # the game (or double-click run_game.bat)
 py -3 -m kgb play --chapter 4 --room 3 --debug
+py -3 -m kgb play --no-music
+py -3 -m kgb play --window          # in a window instead of full screen (this run only)
+py -3 -m kgb play --no-title        # skip the logo, the KGB title and the credits
 ```
 
-**Where the game files go:** the game folder is the one containing `CSPPRG.EXE` (Conspiracy) or `KGBPRG.EXE`
-(KGB 1992). Put a copy in a folder named `kgb_original` (or `kgb_original_2`, `_3`, …) next to this file, set
-`KGB_DIR`, or use `C:\KGB`. `py -3 -m kgb info` shows which folder and edition were picked. The 1992 floppy
-release has chapters 1-3; Conspiracy has all four.
+A new game opens as the original does: Cryo's animated logo (LOGO.HNM, which the original's `logo`
+program played first), the Virgin logo, the 1992 KGB title (KGB.SEK) to BUROKRAT, and the credits. A
+click or a key fades quickly to the next part (the title and its credits are one part); Esc fades out and skips the rest. The game then fades in, full
+screen, the picture 960x600 and centred on a dimmed backdrop of the game's own faces (or black: settings >
+Graphics > Background). Esc when nothing is open asks you to press Esc again to quit.
+
+The settings button (bottom left) opens the port's own menu: ask for a hint, save and load (a full-screen
+list, no limit on the number of saved games; each shows its number, the place, the chapter and the game's
+clock, when it was saved, and a small picture of the room; "New save" makes a new one, a click on a save
+saves over it), **Game files** (the release playing and its folder; with more than one copy, picking another
+restarts the game with it), **Graphics** (display: windowed or full screen; resolution: 960x600 up to the
+largest whole multiple of 320x200 your screen holds; mode: Enhanced, the default, adds the port's own
+touches: at 960x600 and up the menu text is drawn at your screen's resolution, bolder and engraved,
+the narration with a thinner dark edge, and the red line above the panel has a block shadow; or Classic, the original look; background: textured
+or black; kept in
+`saves/options.json`), music, backtrack, restart, quit. The mouse wheel scrolls menus; a click
+outside a menu closes it. **Hints** (also the H key) are Conspiracy's own, from Rukov's father: the chapter
+script picks the one that fits and the port shows it as red narration. The floppy and beta releases carry
+no hint texts, so there the port says so.
+
+**Where the game files go:** copy your game folder (the one with `KGBPRG.EXE` or `CSPPRG.EXE` and
+`CHAP1.PAC`) into this folder, under any name; `conspiracy`, `kgb_disk` and `kgb_beta` are the usual ones
+and git ignores them. You don't need to know which release you have: the game works it out from the files.
+Three releases are supported:
+
+| Release | Recognised by | Chapters |
+|---|---|---|
+| Conspiracy, the CD release | `CSPPRG.EXE` | 1-4, several languages |
+| KGB on floppy disks | `KGBPRG.EXE` and `CHAP4.PAC` | 1-4, English |
+| KGB, the beta | `KGBPRG.EXE` without chapter 4 | 1-3, English and French |
+
+With more than one copy present, Conspiracy is played first, then the floppy release, then the beta; settings >
+Game files shows which one is playing and switches. A saved game loads only in the
+release that made it: each release lays out the game's memory its own way. You can
+also pass a folder (`py -3 -m kgb play D:\games\KGB`), set `KGB_DIR`, or use `C:\KGB`. `py -3 -m kgb info`
+shows which folder and release were picked.
 
 **Playing:** the pointer shows what a left click does on the thing under it (Look, Talk, Go, Use, …), and the
 red line above the panel spells it out ("Talk to Belov."). Right click opens the verb square to choose the
 pointer's verb yourself; Smart Pointer goes back to the automatic one. The panel buttons, left to right:
 settings (save, load, restart, quit), map, the inventory (click again to return to the room), the hourglass
-(let five minutes pass) and the clock. In the inventory, take an item in hand and use it on Rukov, or go back
+(the clock runs, about a game minute a second, until you click or something happens; W does the same) and the clock, whose
+colon blinks. In the inventory, take an item in hand and use it on Rukov, or go back
 to the room and use it on someone; click the inventory again to put it away.
 
-Keys: I or Tab opens the inventory, W waits, Esc goes back or quits, F1 outlines the clickable zones,
+Keys: I or Tab opens the inventory, W waits, Esc goes back (twice to quit), F1 outlines the clickable zones,
 PgUp/PgDn step through rooms and 1-4 switch chapter (debugging aids).
 
 ## Tools
@@ -89,8 +126,8 @@ py -3 -m kgb script --chapter 4     # a readable listing of a chapter's script
 
 ## Tests
 
-The tests use the game files in `kgb_original` (or `KGB_DIR`) and skip what they can't find. When a
-Conspiracy copy is in a `kgb_original*` folder, chapter 4 checks run too.
+The tests run against every release found in the project (or `KGB_DIR`) and skip the checks for a
+release that isn't there.
 
 ```
 py -3 -m unittest discover -s tests -v

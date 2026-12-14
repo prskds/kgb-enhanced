@@ -1,4 +1,5 @@
-﻿"""Chapter/map packs and room composition, against the real game files (kgb_original or KGB_DIR)."""
+"""Chapter/map packs and room composition, against the real game files: each release found in the
+project (Conspiracy, the floppy disks, the beta), whatever its folder is called."""
 import os
 import struct
 import sys
@@ -6,18 +7,12 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from kgb.gamefiles import DEFAULT_GAME_DIR, GameDir, GameNotFound, project_game_dirs  # noqa: E402
+from kgb.gamefiles import BETA, CONSPIRACY, DISK, find_game  # noqa: E402
 from kgb.pac import Pack, Part, Zone, render_room  # noqa: E402
 
-PATH = os.environ.get("KGB_DIR") or (DEFAULT_GAME_DIR if os.path.isdir(DEFAULT_GAME_DIR) else None)
-try:
-    GAME = GameDir(PATH) if PATH else None
-except GameNotFound:
-    GAME = None
-
-# A Conspiracy (CD) copy in the project, if there is one: the only edition with chapter 4.
-_csp = [p for p in project_game_dirs() if GameDir(p).edition == "Conspiracy"]
-CSP = GameDir(_csp[0]) if _csp else None
+GAME = find_game(BETA)            # KGB, the beta: chapters 1-3
+DSK = find_game(DISK)             # KGB on floppy disks: chapters 1-4
+CSP = find_game(CONSPIRACY)       # Conspiracy, the CD release
 
 
 class Records(unittest.TestCase):
@@ -41,7 +36,7 @@ class Records(unittest.TestCase):
         self.assertIsNone(Zone(bytes([0, 9, 0, 147, 0x8b, 0x6a])).link)
 
 
-@unittest.skipUnless(GAME, "game files not found (kgb_original or KGB_DIR)")
+@unittest.skipUnless(GAME, "needs the beta copy (kgb_beta)")
 class RealPacks(unittest.TestCase):
     game = GAME
 
@@ -89,13 +84,32 @@ class RealPacks(unittest.TestCase):
         self.assertTrue(eng.room.number == dest or eng.messages, (eng.room.number, dest))
 
 
-@unittest.skipUnless(CSP, "no Conspiracy copy (CSPPRG.EXE) in a kgb_original* folder")
+@unittest.skipUnless(DSK, "needs the floppy disk copy (kgb_disk)")
+class DiskPacks(RealPacks):
+    """The same checks on the floppy release, plus its fourth chapter."""
+    game = DSK
+
+    def test_edition_and_chapters(self):
+        self.assertEqual(DSK.edition, DISK)
+        self.assertEqual(DSK.chapter_numbers(), [1, 2, 3, 4])
+
+    def test_every_chapter_starts(self):
+        from kgb.engine import Engine
+        for ch in DSK.chapter_numbers():
+            eng = Engine(DSK, ch)
+            self.assertTrue(eng.room_name(), ch)
+            intro = (eng.messages[0].effects if eng.messages else eng.tail_effects)[0]
+            self.assertEqual(intro.kind, "intro")
+            self.assertTrue(intro.text, ch)
+
+
+@unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy)")
 class ConspiracyPacks(RealPacks):
     """The same checks on the CD release, plus its fourth chapter."""
     game = CSP
 
     def test_has_four_chapters(self):
-        self.assertEqual(CSP.edition, "Conspiracy")
+        self.assertEqual(CSP.edition, CONSPIRACY)
         self.assertEqual(CSP.chapter_numbers(), [1, 2, 3, 4])
         self.assertEqual(Pack(CSP.read("CHAP4.PAC")).room_count, 41)
 
@@ -110,7 +124,7 @@ class ConspiracyPacks(RealPacks):
     def test_engine_opens_chapter4_and_walks(self):
         from kgb.engine import Engine
         eng = Engine(CSP, 4, 1)
-        self.assertIn("Conspiracy  chapter 4", eng.caption())
+        self.assertIn("Conspiracy (CD)  chapter 4", eng.caption())
         eng.messages.clear()
         z = next(z for z in eng.room.zones if eng.exit_of(z))
         dest = eng.exit_of(z)
@@ -182,7 +196,7 @@ class ConspiracyPacks(RealPacks):
             Engine(CSP, 5, 1)
 
 
-@unittest.skipUnless(CSP, "no Conspiracy copy (CSPPRG.EXE) in a kgb_original* folder")
+@unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy)")
 class Verbs(unittest.TestCase):
     """Verbs on characters, room objects, the room and inventory items (script sections 1-4)."""
 
@@ -218,14 +232,25 @@ class Verbs(unittest.TestCase):
         self.assertEqual(eng.messages, ['Testing the keyboard, you notice that the uppercase "T" is weak.'])
 
     def test_take_from_a_container(self):
-        """Inspecting the counter in room 35 finds the cards; Take puts them in the inventory."""
+        """Inspecting the counter in room 35 finds the cards; the box shows them (the script
+        set cur[0x45]); clicking them takes them, with the rectangle to the slot."""
         from kgb import vm as V
         eng = self.engine(1, 35)
-        eng.do(V.INSPECT, V.LINK, 71)
+        z = next(z for z in eng.room.zones if z.link == 71)
+        self.assertEqual(eng.found_items(V.LINK, 71), [11])      # the pointer blinks over it
+        eng.click((z.x1 + z.x2) // 2, (z.y1 + z.y2) // 2)
         self.assertIn("You find cards.", eng.messages[-1])
-        self.assertEqual([t for t, _, _ in eng.menu[1]], ["Take the cards."])
-        eng.choose(0, False)
+        while eng.messages:
+            eng.click(160, 70)
+        self.assertEqual(eng.found["items"], [11])
+        item, _, (x1, y1, x2, y2) = eng.found_spots()[0]
+        self.assertEqual(eng.status(((x1 + x2) // 2, (y1 + y2) // 2)), "Take the cards.")
+        eng.click((x1 + x2) // 2, (y1 + y2) // 2)
         self.assertIn(11, eng.vm.inventory())
+        self.assertIsNone(eng.found)                             # nothing left: the box closes
+        queued = eng.messages[0].effects if eng.messages else eng.tail_effects
+        self.assertEqual([e.kind for e in queued], ["take"])
+        self.assertEqual(eng.found_items(V.LINK, 71), [])
 
     def test_characters_stand_in_their_rooms(self):
         """The gallery (ch4 room 25) shows the western woman and the gallery woman."""
@@ -324,6 +349,26 @@ class Conversations(unittest.TestCase):
         self.assertEqual(len(pic.sequences), 6)
         self.assertEqual(pic.sequences[0][0], [3, 4])          # eyes, mouth
 
+    def test_shevkova_leaves_without_being_cut_short(self):
+        """Galushkin sends Shevkova home: she goes out (rectangle to the door) before his next
+        line, and a click cannot cut that short (the original draws it inside the move)."""
+        eng = self.engine()
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng.vm.enter_room(44)
+        eng._observe()
+        eng.vm.run(0x55DE)                                       # summoned to Galushkin's office
+        eng._settle()
+        while not eng.messages[0].startswith("Yes well, thank you, Shevkova"):
+            eng.click(0, 0)
+        eng.click(0, 0)
+        e = eng.playing(1000)
+        self.assertEqual((e.kind, e.who), ("out", 61))
+        self.assertTrue(eng.click(0, 0))                         # taken, but nothing happens
+        self.assertIs(eng.playing(1000 + e.duration - 1), e)     # still going
+        self.assertIsNone(eng.playing(1000 + e.duration))        # then it is over
+        self.assertTrue(eng.messages[0].startswith("Excellent officer!"))
+
     def test_vovlov_fetches_you(self):
         """Straight to Vovlov's door: he comes out (rectangle from door 109, then he fades in),
         speaks in the corridor, goes back in, and the view wipes from the left to his office."""
@@ -388,7 +433,22 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.default_verb((V.LINK, 144)), V.USE_ON)
         eng.do(V.USE_ON, V.LINK, 144)
         self.assertIn("You've opened the drawer.", eng.messages[-1])
-        self.assertEqual([t for t, _, _ in eng.menu[1]], ["Take the newspaper cutting.", "Take the recorder."])
+        self.assertEqual([eng._take_text(i) for i in eng.found["items"]],      # the box (cur[0x45])
+                         ["Take the newspaper cutting.", "Take the recorder."])
+        # the item under the pointer is outlined
+        while eng.messages:
+            eng.back()
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        import pygame
+        pygame.init()
+        pygame.display.set_mode((320, 200))
+        from kgb.display import Display, BUTTON_RED
+        _, _, (x1, y1, x2, y2) = eng.found_spots()[1]
+        img = Display(eng.game).compose(eng, ((x1 + x2) // 2, (y1 + y2) // 2))
+        self.assertEqual(tuple(img.get_at((x1, (y1 + y2) // 2)))[:3], BUTTON_RED)
+        self.assertEqual(tuple(img.get_at((x2, y1 + 1)))[:3], BUTTON_RED)
+        img = Display(eng.game).compose(eng, (5, 5))
+        self.assertNotEqual(tuple(img.get_at((x1, (y1 + y2) // 2)))[:3], BUTTON_RED)
 
 
 @unittest.skipUnless(CSP, "needs the Conspiracy CD copy")
@@ -409,7 +469,10 @@ class Sequences(unittest.TestCase):
         self.assertIsNone(header)
         self.assertTrue(0 <= x and x + w <= SCREEN_W)
         for e, line, kids, (rx, ry, rw, rh) in rows:
-            self.assertLessEqual(eng.small_width(line), rw)
+            parts = line.split("\n")                   # a long reply wraps inside one bar
+            self.assertEqual(rh, len(parts) * 11)
+            for part in parts:
+                self.assertLessEqual(eng.small_width(part), rw)
 
     def test_inventory_screen_and_map(self):
         from kgb.engine import Engine, SLOT, MAP_BUTTON
@@ -465,7 +528,7 @@ class Sequences(unittest.TestCase):
         frames = CSP.load_bank("POLTIT")
         self.assertEqual((frames[0].w, frames[0].h), (318, 36))     # 9-bit width
         self.assertIsNotNone(frames[0].pixels)
-        if any(GameDir(p).edition == "KGB (1992)" for p in project_game_dirs()):
+        if GAME or DSK:
             self.assertEqual(CSP.title_bank()[0].w, 112)          # the port shows "KGB"
 
     def test_chapter_opens_with_its_picture(self):
@@ -491,8 +554,435 @@ class Sequences(unittest.TestCase):
         self.assertIsNone(eng.playing(70000))
 
 
-@unittest.skipUnless(GAME and GAME.edition == "KGB (1992)", "needs the 1992 copy")
-class Edition1992(unittest.TestCase):
+@unittest.skipUnless(CSP or DSK or GAME, "needs a game copy")
+class SettingsMenu(unittest.TestCase):
+    """The port's settings menu: graphics, saves without a slot limit, the wheel, click outside."""
+
+    def setUp(self):
+        from kgb import engine
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = engine.SAVE_DIR
+        engine.SAVE_DIR = self.tmp.name
+        self.eng = engine.Engine(CSP or DSK or GAME, 1)
+        while self.eng.messages:
+            self.eng.back()
+        self.eng.tail_effects = []
+
+    def tearDown(self):
+        from kgb import engine
+        engine.SAVE_DIR = self.old
+        self.tmp.cleanup()
+
+    def texts(self):
+        return [t for t, _, _ in self.eng.menu[1]]
+
+    def pick(self, text):
+        k = next(i for i, t in enumerate(self.texts()) if t.startswith(text))
+        self.eng.choose(k, self.eng.menu[1][k][1])
+
+    def test_opens_from_the_panel_and_closes_on_a_click_outside(self):
+        from kgb.engine import SETTINGS_BUTTON
+        eng = self.eng
+        eng.click(SETTINGS_BUTTON[0] + 5, SETTINGS_BUTTON[1] + 5)
+        self.assertEqual(eng.menu[0], "Settings")
+        self.assertIn("Graphics", self.texts())
+        x, y, w, h = eng.choice_box()[:4]
+        eng.click(5, 5)                                          # outside the panel
+        self.assertIsNone(eng.menu)
+
+    def test_graphics_settings_and_back_up_a_level(self):
+        eng = self.eng
+        eng.settings_menu()
+        self.pick("Graphics")
+        self.assertEqual(eng.menu[0], "Graphics")
+        self.assertEqual(self.texts(), ["Display\tFull screen", "Resolution\t960 x 600",
+                                       "Mode\tEnhanced", "Background\tTextured"])
+        self.pick("Display")
+        self.assertEqual(self.texts(), ["Windowed", "\x01Full screen"])
+        self.pick("Windowed")
+        self.assertEqual((eng.options["fullscreen"], eng.options_changed), (False, True))
+        self.assertEqual(self.texts()[0], "Display\tWindowed")
+        eng.screen_size = (1920, 1080)                           # a window: 1280 x 800 at most
+        self.pick("Resolution")
+        self.assertEqual(self.texts(), ["\x01960 x 600 (default)", "1280 x 800"])
+        self.pick("1280")
+        self.assertEqual(eng.options["scale"], 4)
+        self.assertEqual(self.texts()[1], "Resolution\t1280 x 800")
+        self.pick("Display")
+        self.pick("Full screen")                                 # 1920 x 1080 holds 5 x
+        self.pick("Resolution")
+        self.assertEqual(self.texts()[-1], "1600 x 1000")
+        eng.back()
+        self.pick("Mode")
+        self.pick("Classic")
+        self.assertEqual(eng.options["graphics"], "classic")
+        self.pick("Background")
+        self.pick("Black")
+        self.assertEqual(eng.options["background"], "black")
+        x, y, w = eng.choice_box()[:3]                           # wide enough for name and value
+        self.assertGreater(w, eng.small_width("Resolution") + eng.small_width("1280 x 800") + 30)
+        from kgb.engine import load_options
+        self.assertEqual(load_options(), eng.options)            # kept for the next run
+        eng.back()
+        self.assertEqual(eng.menu[0], "Settings")                # up a level
+        eng.back()
+        self.assertIsNone(eng.menu)
+
+    def test_music_original_mt32_or_off(self):
+        from kgb import vm as V
+        eng = self.eng
+
+        class Jukebox:
+            available, playing, device, mt32 = True, True, "original", True
+
+            def start(self):
+                self.playing = True
+
+            def stop(self):
+                self.playing = False
+
+            def set_device(self, d):
+                self.device = d
+
+            def mt32_available(self):
+                return self.mt32
+
+        eng.jukebox = Jukebox()
+        eng.settings_menu()
+        self.assertIn("Music\tOriginal", self.texts())
+        self.pick("Music")
+        self.assertEqual(eng.menu[0], "Music")
+        self.assertEqual(self.texts(), ["\x01Original (default)", "MT-32", "Off"])
+        self.pick("MT-32")
+        self.assertEqual((eng.jukebox.device, eng.options["music"]), ("mt32", "mt32"))
+        self.assertEqual(eng.menu[0], "Settings")                # back up, showing the choice
+        self.assertIn("Music\tMT-32", self.texts())
+        self.pick("Music")
+        self.pick("Off")
+        self.assertFalse(eng.jukebox.playing)
+        self.assertEqual(eng.vm.cur_byte(V.SOUND) & 1, 0)        # the script's music bit
+        self.assertIn("Music\tOff", self.texts())
+        self.pick("Music")
+        self.pick("MT-32")
+        self.assertTrue(eng.jukebox.playing)
+        from kgb.engine import load_options
+        self.assertEqual(load_options()["music"], "mt32")        # kept for the next run
+        eng.jukebox.mt32 = False                                 # no .M32 files or MIDI output
+        self.pick("Music")
+        self.assertEqual(self.texts()[1], "MT-32 (not available)")
+
+    def test_hourglass_runs_the_clock_until_a_click_or_an_event(self):
+        eng = self.eng
+        start = eng.vm.clock[1:]
+        eng.pass_time(run=True)
+        for _ in range(30):                                      # half a second
+            eng.tick(16.7)
+        self.assertTrue(eng.waiting)
+        self.assertGreater(eng.vm.clock[1:3], start[:2])         # minutes seen to pass
+        eng.click(160, 100)                                      # a click stops it there
+        self.assertFalse(eng.waiting)
+        stopped = eng.vm.clock
+        eng.tick(500)
+        self.assertEqual(eng.vm.clock, stopped)
+        while eng.messages:
+            eng.back()
+        eng.pass_time(run=True)                                  # on until something happens
+        for _ in range(20000):
+            if not eng.waiting:
+                break
+            eng.tick(16.7)
+        self.assertFalse(eng.waiting)
+        self.assertTrue(eng.messages)
+
+    def test_enhanced_text_is_drawn_at_screen_resolution(self):
+        """Enhanced at 3x: the menu's text and the narration wait for the scaled picture."""
+        import pygame
+        from kgb.display import Display
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng, d = self.eng, Display(self.eng.game)
+        eng.settings_menu()
+        d.hires_k = 3
+        img = d.compose(eng, (150, 60))
+        styles = {style for _, _, _, _, _, style in d._ops}
+        self.assertIn("engraved", styles)
+        win = pygame.Surface((960, 600))
+        win.blit(pygame.transform.scale(img, (960, 600)), (0, 0))
+        d.draw_hires(win, 3, 0, 0)
+        d.hires_k = 0                                            # classic: drawn as before
+        d.compose(eng, (150, 60))
+        self.assertEqual(d._ops, [])
+
+    def test_header_is_a_title_bar_not_a_row(self):
+        eng = self.eng
+        eng.settings_menu()
+        box = eng.choice_box()
+        self.assertEqual(box[4], "Settings")
+        self.assertNotIn(None, [e for e, _, _, _ in box[5]])     # every row is a choice
+        self.assertEqual(len(box[5]), len(eng.menu[1]))          # all of them shown (9 at most)
+        self.assertTrue(eng.click(box[0] + 40, box[1] - 6))      # on the title bar: nothing
+        self.assertEqual(eng.menu[0], "Settings")
+
+    def test_saves_screen_no_slot_limit_thumbnails_and_the_wheel(self):
+        from kgb.engine import THUMB_W, THUMB_H, SAVES_NEW
+        eng = self.eng
+        for _ in range(7):
+            eng.settings_menu()
+            self.pick("Save game")
+            self.assertIsNone(eng.menu)
+            self.assertEqual(eng.saves_view["kind"], "save")
+            self.assertNotIn(None, [s for s, _ in eng.saves_rows()])   # only saves in the list
+            eng.click(SAVES_NEW[0] + 5, SAVES_NEW[1] + 5)        # its own button makes a new one
+            self.assertIsNone(eng.saves_view)
+        self.assertEqual(eng.save_slots(), list(range(1, 8)))
+        self.assertEqual(eng.save_info[1]["thumb"][:2], (THUMB_W, THUMB_H))
+        eng.settings_menu()
+        self.pick("Load game")
+        head, place, chapter, when = eng.saves_text(7)
+        self.assertEqual((head, chapter[:9]), ("Save 7", "Chapter 1"))
+        self.assertEqual(place, "Your office")
+        first = eng.saves_rows()[0][0]
+        self.assertEqual(first, 7)                               # newest first
+        eng.scroll(2)
+        self.assertNotEqual(eng.saves_rows()[0][0], first)
+        eng.scroll(-10)
+        self.assertEqual(eng.saves_rows()[0][0], first)
+        eng.back()                                               # Esc: back to the settings
+        self.assertEqual((eng.saves_view, eng.menu[0]), (None, "Settings"))
+
+    def test_saves_stay_with_their_release(self):
+        eng = self.eng
+        eng.save_game(1)
+        import pickle
+        with open(eng.save_path(1), "rb") as f:
+            state = pickle.load(f)
+        self.assertEqual(state["edition"], eng.game.edition)
+        state["edition"] = "another release"
+        with open(eng.save_path(1), "wb") as f:
+            pickle.dump(state, f)
+        eng._mark_saves()
+        self.assertFalse(eng.load_game(1))
+        self.assertTrue(eng.saves_text(1)[3].startswith("Made with another"))
+
+    def test_backtrack_rolls_back_to_the_last_room(self):
+        """Entering a room writes cur[0x34] (the game is kept); the script's "Backtrack to ..."
+        sets next_chapter 253, which brings it back and rolls the room down (sub_1f8f)."""
+        from kgb import vm as V
+        from kgb.engine import SETTINGS_VERB
+        eng = self.eng
+        eng.do(V.GO, V.LINK, 106)
+        while eng.messages:
+            eng.back()
+        room, clock = eng.room.number, eng.clock_text()
+        eng.pass_time()
+        eng.pass_time()
+        while eng.messages:
+            eng.back()
+        self.assertNotEqual(eng.clock_text(), clock)
+        eng.tail_effects = []
+        eng.do(SETTINGS_VERB, V.ROOM, eng.room.number)         # the script's own menu
+        entries = eng.choice_list()[1]
+        e, text, kids = next(x for x in entries if x[1].startswith("Backtrack"))
+        self.assertEqual(text, "Backtrack to " + eng.room_name(room) + ".")
+        eng.choose(e, kids)
+        self.assertEqual((eng.room.number, eng.clock_text()), (room, clock))
+        self.assertEqual([x.kind for x in eng.tail_effects], ["unroll"])
+        eng.pass_time()                                          # and the port's menu offers it too
+        while eng.messages:
+            eng.back()
+        eng.tail_effects = []
+        eng.settings_menu()
+        self.pick("Backtrack to")
+        self.assertEqual((eng.room.number, eng.clock_text()), (room, clock))
+        self.assertEqual([x.kind for x in eng.tail_effects], ["unroll"])
+
+
+class DarkRooms(unittest.TestCase):
+    """The bar's back office (14) and the office above it (34) start unlit: drawn at half
+    brightness until the script switches the light on (KGBPRG 0x698b); a match lifts it."""
+
+    def test_back_office_starts_dark(self):
+        copies = [g for g in (CSP, DSK, GAME) if g]
+        if not copies:
+            self.skipTest("needs a game copy")
+        from kgb.engine import Engine
+        from kgb.pac import shade_tables
+        for g in copies:
+            eng = Engine(g, 1)
+            self.assertEqual((eng.darkness(14), eng.darkness(34), eng.darkness(12)), (3, 3, 0),
+                             g.edition)
+            dark = eng.screen_for((14, {}))
+            eng.vm.data[eng.vm.cur + 0x48] = 1                      # a match burns
+            self.assertEqual(eng.darkness(14), 2)
+            eng.vm.data[eng.vm.cur + 0x48] = 0
+            eng.vm.data[eng.vm.record(2, 14)] &= ~0x20               # the light goes on
+            lit = eng.screen_for((14, {}))
+            self.assertEqual(eng.darkness(14), 0)
+            view = 320 * 149
+            table = shade_tables(eng.pal)[3]
+            x1, y1, x2, y2 = eng.pack.room(14).clip
+            inside = [i for i in range(view) if x1 <= i % 320 < x2 and y1 <= i // 320 < min(y2, 149)]
+            self.assertTrue(all(dark[i] == table[lit[i]] for i in inside))
+            self.assertEqual(dark[view:], lit[view:])                # the panel is untouched
+
+
+class OpeningTitle(unittest.TestCase):
+    """KGB.SEK (the title) decodes in every release; the opening runs logo, title, credits."""
+
+    def setUp(self):
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        import pygame
+        pygame.init()
+        pygame.display.set_mode((320, 200))
+
+    def test_title_animation_in_every_copy(self):
+        from kgb import sek
+        copies = [g for g in (CSP, DSK, GAME) if g]
+        if not copies:
+            self.skipTest("needs a game copy")
+        for g in copies:
+            pal, frames = sek.decode(g.read("KGB.SEK"))
+            self.assertEqual(len(frames), 10, g.edition)
+            self.assertEqual(len(set(frames)), 10)               # every frame changes something
+            self.assertTrue(all(len(f) == 64000 for f in frames))
+            self.assertGreater(len(set(frames[-1])), 100)       # the finished title, many colours
+
+    def test_credits_pages(self):
+        from kgb.title import credit_pages
+        pages = credit_pages("\t; comment\r\n# 0 88 VIRGIN  GAMES  Presents\r\n#\r\n"
+                             "# 0 73 Produced  by\r\n# 200 103 Somebody\r\n# P 300\r\n# X\r\n# 0 1 gone")
+        self.assertEqual(pages, [([(0, 88, "VIRGIN  GAMES  Presents")], 500),
+                                 ([(0, 73, "Produced  by"), (200, 103, "Somebody")], 300)])
+
+    def test_opening_order(self):
+        from kgb.display import Display
+        from kgb.title import Opening
+        for g, credits in ((DSK, True), (GAME, False)):
+            if not g:
+                continue
+            o = Opening(g, Display(g))
+            kinds = [p[0] for p in o.parts]
+            cryo = kinds.count("hnm")
+            self.assertEqual(kinds[:cryo + 11], ["hnm"] * cryo + ["logo"] + ["frame"] * 10)
+            self.assertEqual("credit" in kinds, credits, g.edition)
+            self.assertNotIn("black", kinds)                   # credits go over the title
+            if credits:
+                start = next(s for k, s, n, p in o.parts if k == "credit" and p[1] == 5)
+                page, title = o.frame(start + 1), o.title
+                diff = sum(page.get_at((x, y)) != title.get_at((x, y))
+                           for x in range(0, 320, 4) for y in range(0, 200, 4))
+                self.assertTrue(0 < diff < 800)                 # letters, the title around them
+            self.assertIs(o.frame(o.length + 1), None)
+            cryo_ms = o.sections[1]
+            self.assertAlmostEqual(o.music_at - cryo_ms, (400 + 9 * 6) * 5957 * 1000 / 1193182,
+                                   places=3)
+            # a click skips to the next part: Cryo -> Virgin -> title (-> credits)
+            self.assertEqual(o.next_section(100), cryo_ms)
+            self.assertEqual(o.next_section(cryo_ms + 100), o.sections[2])
+            self.assertEqual(len(o.sections), 3)          # cryo, virgin, title with its credits
+            self.assertIsNone(o.next_section(o.sections[2] + 100))   # a click there: the end
+
+    def test_credit_letters_in_the_title_colours(self):
+        """Conspiracy's font has other colour numbers; over the title they are the floppy's."""
+        from kgb.display import Display
+        from kgb.title import Opening
+        if not CSP:
+            self.skipTest("needs the Conspiracy copy")
+        o = Opening(CSP, Display(CSP))
+        letters = o._credits.letters[0]
+        self.assertTrue(letters)
+        self.assertLessEqual(set(letters.values()), {254, 143, 177, 187, 209, 224, 242, 129})
+        shadow = set(o._credits.pages[0]) - set(letters)        # the port's drop shadow
+        self.assertTrue(shadow)
+        self.assertTrue(all(o._credits.pages[0][s] != o._credits.title[s] or
+                            o._credits.title[s] == 0 for s in list(shadow)[:200]))
+
+    def test_cryo_logo(self):
+        from kgb import hnm
+        g = CSP or DSK or GAME
+        if not g:
+            self.skipTest("needs a game copy")
+        shots = hnm.decode(g.read("LOGO.HNM"))
+        self.assertEqual(len(shots), hnm.FIRST_STEPS + 37)
+        first = {s[0] for s in shots[:hnm.FIRST_STEPS]}
+        self.assertEqual(len(first), 1)                     # one picture, its colours cycling
+        self.assertEqual(len({tuple(s[1]) for s in shots[:hnm.FIRST_STEPS]}), hnm.FIRST_STEPS)
+        px = shots[0][0]
+        self.assertEqual(px[0:160], px[320 - 1:160 - 1:-1])  # mirrored left-right
+        self.assertEqual(px[0:320], px[199 * 320:200 * 320])  # and top-bottom
+        self.assertNotEqual(shots[-1][0], shots[hnm.FIRST_STEPS][0])   # the logo is drawn in
+
+
+@unittest.skipUnless(CSP, "needs the Conspiracy copy")
+class HintsConspiracy(unittest.TestCase):
+    """Conspiracy's hint routine (section 2, verb 40) picks a text from THx1-4.SQX."""
+
+    def engine(self):
+        from kgb.engine import Engine
+        eng = Engine(CSP, 1)
+        while eng.messages:
+            eng.back()
+        return eng
+
+    def test_the_script_picks_the_hint_and_nothing_changes(self):
+        from kgb import vm as V
+        eng = self.engine()
+        data, clock = bytes(eng.vm.data), eng.clock_text()
+        eng.hint()
+        self.assertEqual(eng.messages[-1],
+                         "Why don't you check in with Uncle Vanya before going to Golitsin's office?")
+        self.assertEqual(eng.messages[-1].speaker, 0)           # narration: red
+        self.assertEqual((bytes(eng.vm.data), eng.clock_text()), (data, clock))
+        eng.back()
+        eng.pass_time()
+        for link in (106, 109):
+            eng.do(V.GO, V.LINK, link)
+        while eng.messages:
+            eng.back()
+        eng.hint()
+        self.assertEqual(eng.messages[-1], "Money is always useful. Do you have any stashed away?")
+
+    def test_every_chapter_and_language_has_texts(self):
+        from kgb.hints import Hints
+        h = Hints(CSP)
+        for lang in "ADFS":
+            sizes = [len(h.texts(lang, p)) for p in "1234H"]
+            self.assertEqual(sizes, [54, 49, 18, 17, 18], lang)
+        self.assertTrue(h.available(1, "U"))                    # US chapter 1: the A texts
+
+    def test_nudges_get_firmer_when_no_hint_fits(self):
+        from kgb.hints import NO_HINT
+        eng = self.engine()
+        eng.hints_number = None
+        from kgb import hints
+        old = hints.Hints.number
+        hints.Hints.number = lambda self, e: NO_HINT
+        try:
+            said = []
+            for _ in range(3):
+                eng.hint()
+                said.append(str(eng.messages[-1]))
+                eng.back()
+        finally:
+            hints.Hints.number = old
+        nudges = eng.hints.texts(eng.lang, "H")
+        self.assertEqual(said, nudges[1:4])
+
+
+@unittest.skipUnless(DSK or GAME, "needs the floppy or beta copy")
+class HintsElsewhere(unittest.TestCase):
+    def test_says_there_are_none(self):
+        from kgb.engine import Engine
+        eng = Engine(DSK or GAME, 1)
+        while eng.messages:
+            eng.back()
+        eng.hint()
+        self.assertIn("only Conspiracy", eng.messages[-1])
+
+
+@unittest.skipUnless(GAME, "needs the beta copy (kgb_beta)")
+class EditionBeta(unittest.TestCase):
     def test_chapter_sentence(self):
         self.assertEqual(GAME.chapter_sentence(1), "Moscow, Wednesday August 14, 1991. KGB offices…")
 

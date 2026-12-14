@@ -70,8 +70,8 @@ player, and adds the travel time. Outside the KGB building after 9:15 the list a
   then `count` 6-byte parts:
   `u8 x/2` (>= 0xc0 negative), `u8 y` (>= 0xd0 negative),
   `u16 sprite` = frame (bits 0-6), bank (7-9), hidden (11), colour offset x16 added to every pixel (12-15),
-  `u16 attr` = rows-1 (0-2), columns-1 (3-5), shade table (6-7), double rows with alternating v-flip (8),
-  double columns with alternating h-flip (9), unknown (10-13, handled by @0x6bbd), v-flip (14), h-flip (15).
+  `u16 attr` = rows-1 (0-2), columns-1 (3-5), shade s (6-7: 0 = drawn; 1..3 = a shadow, each opaque pixel darkens the screen pixel under it to (8 - s)/8 through a table KGBMCGA @0x13d2 builds from the palette), double rows with alternating v-flip (8),
+  double columns with alternating h-flip (9), shrink s (10-13: the frame is drawn at (16 - s)/16 size, @0x6bbd), v-flip (14), h-flip (15).
   Tiles repeat by the sprite's width/height.
 - **blocks 2..**: sprite banks, `.ANC` layout, up to 128 frames. CHAP packs have 8, MAP packs 4.
 
@@ -85,7 +85,15 @@ All file names are plain strings at DS:0x5ef-0x87a.
 Drivers are code overlays loaded from variant-A `.SQX` files; each starts with a table of `call X / retf`
 4-byte stubs. Far-pointer tables in DS: 0x3a8 (seg 0x4fa), 0x3d4 (seg 0x4fe), 0x3f4 (seg 0x4fc, video:
 `KGBMCGA.SQX`). Video entry 10 (DS:0x41c, driver 0x0c0d) draws a sprite: `dh` bit 1 = h-flip,
-bit 0 = v-flip, high nibble = shade table; clip rect at DS:0x6e92.
+bit 0 = v-flip, high nibble = shade table; clip rect at DS:0x6e92. The driver builds its shade
+tables at 0x13d2: tables 0-3 at 7/8, 6/8, 5/8, 4/8 brightness, then dimmer/brighter ones (15/16,
+17/16, ...). Entry 29 (DS:0x468, driver 0x133b) passes a rectangle `[di]` = x1, x2, y1, y2
+(inclusive) through table `ax`.
+**Dark rooms:** after drawing a room's layout (characters included), KGBPRG 0x698b checks room
+bit 2 (byte 0, mask 0x20) and, if set, darkens the room's clip rect through table 3 (half
+brightness), or table 2 while the player's match burns (cur 0x48 bit 0). In chapter 1 the bar's
+back office (14), the office above it (34), the meat shop rooms (15-17), toilets (23, 25, 33) and
+the studio (31) start dark; the script clears the bit when a light is switched on (e.g. L3f5e).
 `KGBADL/KGBSDB/KGBMID.SQX` are the AdLib / Sound Blaster / MIDI drivers.
 
 ## Chapter scripts: `CHAPnX.SQX` (game logic) - interpreter @0x306d
@@ -295,7 +303,8 @@ and headings with nothing under them are not offered.
 
 Events fire when the clock's day/hour/minute reaches their slot (@0x2fa8,
 scanning the 96 slots in order; each handler cancels its own slot). Writing some state bytes has side effects
-(set_var @0x3901): `cur+0x2d` moves the player to that room, `cur+0x3b` starts a music track, `cur+0x38/37/36`
+(set_var @0x3901): `cur+0x2d` moves the player to that room, `cur+0x52` (bit 0 music, bit 4 sound, flipped by the settings menu)
+starts the next tune or stops the music (@0x395d), `cur+0x38/37/36`
 (second/minute/hour) carry into the next field at 60/60/24, `cur+0x3a` picks the next chapter.
 
 Zone actions in `.PAC` block 0 tie into this: see the `.PAC` section (link / room / character with sprite).
@@ -307,6 +316,23 @@ the rest is stale buffer), 4 bytes from DS:0x8b8, then from @0x1e71: `u16 n` + n
 for chapter 1), `u16 0x180` + the clock schedule, then data from the `[0x0a]` block. Checked against a real
 save: chapter 1, room 45 ("corridor"), clock day 1 16:00, matching the opening of the game (4 p.m. in your office).
 
+## `LOGO.HNM`: Cryo's logo (played by `LOGO.EXE`, which `KGB.BAT` runs before `kgbprg`)
+Identical in all three releases. `LOGO.EXE` is LZEXE-packed. The file is a list of chunks,
+each a u16 size (itself included), ending with size 0.
+- Chunk 0, the palette: records [first colour, count] then count 6-bit triples, until a
+  first colour of 0xff.
+- Every other chunk is a picture: u16 w (width bits 0-8; 0x200 = LZ-packed after 6 more bytes,
+  the same LZ as `.SEK`; 0x8000 = run-length rows, with 0x4000 = mirrored left-right and
+  0x2000 = upside down), u16 c (rows in the low byte, 0 = nothing; high byte 0xff = colour 0
+  transparent, 0xfe = opaque), then u16 x, u16 y and the pixels. Run-length codes per row:
+  n < 0x80, n + 1 bytes as they are; else the next byte 0x101 - n times.
+
+The first picture is a 160 x 100 quarter, which the player mirrors into all four quarters
+(0xc72). It then cycles colours 0x50-0x9f 251 times at the screen refresh. Each step shifts
+them down one and adds a new colour at 0x9f from a table of gradients (0xcbc: [count, dr, dg,
+db], 8.8 fixed point). The other 36 pictures follow one BIOS tick apart, each with one more
+step. At the end every pixel below colour 0xa0 is cleared (0xa51). Kept in `kgb/hnm.py`.
+
 ## Not yet understood
 - The colours of character sprites (skin comes out red: probably a per-bank palette or the colour-offset
   bits).
@@ -316,10 +342,8 @@ save: chapter 1, room 45 ("corridor"), clock day 1 16:00, matching the opening o
 - Character `.SQX` files (AGAB, DROB, GALU, ...): start with a count, an 8-byte block, an offset table and
   `0xFF`-terminated frame-index sequences. Look like per-character animation data; the game logic that
   refers to phrase numbers has not been located.
-- `BUROKRAT/GORBI2/GOULAG/KURSK/MACHINE/PARADISE.SQX` are the music tracks (named after the soundtrack
-  pieces; played through the AdLib/SB/MIDI drivers). Song format not decoded.
 - `CHAP.SQX`: different shape from the character files; purpose unknown.
-- Zone actions other than exits; room-layout header bytes 1-3; attr bits 10-13.
+- Zone actions other than exits; room-layout header bytes 1-3.
 - `KGB.SEK` contents (see above), `LOGO.HNM`, `SPTEMPSP.BKG`; the leading u16 in variant-A files.
 - Conspiracy: `POLTIT.ANC` frame 0 (62x36, flag 9) does not decode; the `.BGF` full-motion video is out of scope.
 
@@ -342,8 +366,56 @@ save: chapter 1, room 45 ("corridor"), clock day 1 16:00, matching the opening o
   shrunk the same way instead.
 - Map: MAPn.PAC floor plans; zones carry room numbers; only visited rooms are drawn.
 - Reply panel (@0x2740): each reply = its text width + 12, at most 0x11c (a longer one takes
-  two rows); panel = widest + 30, centred; 11-pixel rows, 3 to 5 shown, centred on y 128; left
-  column back arrow, right column scroll arrows.
+  wraps inside one taller bar); panel = widest + 30, centred; 11-pixel text rows, 3 to 5 shown,
+  centred on y 128; left column back arrow, right column scroll arrows. No other text goes with
+  it (the recordings show the panel alone over the room). While it is up the main loop sends
+  clicks only to it (@0x0116): the room and the panel buttons do not answer (nor outline). At the
+  top level the left column holds a square that closes it, as right click does (@0x0d5a); while
+  an offered choice has flag 0x10 (sub_26d0) neither works and the square is not drawn (@0x2ae3):
+  a question that must be answered, like Vovlov asking for the codename.
 - Room changes the script makes without a door (the guard's escort) use the diagonal sweep;
-  the palette fades of a journey cannot be cut short by clicks. The end of a portrait
-  conversation meshes back to the room (the reverse of the zoom in; not seen in the recordings).
+  the palette fades of a journey cannot be cut short by clicks. A portrait conversation zooms in
+  once (recording of the original) and the portrait stays for the whole talk, replies included;
+  at its end the port meshes back to the room (the reverse of the zoom in; not seen in the
+  recordings).
+
+
+### Music
+
+- Tunes: `GORBI2 GOULAG KURSK PARADISE MACHINE BUROKRAT .SQX` (both editions), pointer table DS 0x58a in
+  that order (records: a flag byte, then the name). sub_1b87 plays them in rotation: counter [0x549]
+  1..6, wrapping. The main loop moves to the next tune when [0x3a5] is set (sub_1b3c). [0x54b] = a music
+  device is present; [0x4d5] = music on, also kept in the chapter state at cur[0x52] (sub_1b57).
+  Conspiracy adds `MORNING` and `CRYOMUS` (the Cryo logo jingle), and `.M32` versions (Roland MT-32) of
+  BUROKRAT GOULAG KURSK PARADISE MORNING CRYOMUS. `PSM.SQX` is loaded at start (probably the AdLib
+  instrument bank). Drivers: `KGBADL` AdLib, `KGBSDB` Sound Blaster, `KGBMID` MIDI; Conspiracy also
+  `KGBADP`/`KGBSDP` (the Pro cards) and `KGBTDY` (Tandy).
+- Format (after variant-A unpacking; read from KGBMID @0x128-0x47e): u16, then at +2 nine u16 track
+  offsets relative to +2 (0 = unused); at +2+0x2a: loop start bar, loop end bar, loop count, and a tempo
+  word added to an accumulator each timer tick (a MIDI tick when its high byte runs out). 96 ticks a bar
+  counter step ([0x121] = 0x60). A track is a delay, then events each followed by a delay; delays are
+  big-endian 7-bit groups with the top bit meaning "more" (as MIDI). Events are plain MIDI messages
+  without running status: 8x 9x Bx Ex take two data bytes, Ax Cx Dx one; Fx ends the track.
+- `.SQX` tunes put every track on channel 0 with the driver's own instrument numbers; `.M32` tunes use
+  channels 1-9 with MT-32 programs, drums on channel 9 (MIDI channel 10).
+- [0x3a5] (next tune) is never set by KGBPRG itself: the music driver sets it when the tune ends.
+  The port plays the AdLib version (kgb/adlib.py: KGBADL's event handling and timing, an OPL2 model;
+  the instrument bank is the 40-byte records after the song) in the same rotation, from the start of
+  the game (@0x14a2).
+
+### The opening and the credits (Conspiracy, CSPPRG.EXE; DS = image 0x8b90, timer 200.3 Hz)
+
+- KGB.BAT runs `logo` (LOGO.EXE plays LOGO.HNM, the Cryo logo) and then the game; KGBPRG loads
+  LOGOV.SCR (the Virgin Games logo) itself. The floppy release has no credits file.
+- Conspiracy's opening (@0x1949, then @0x1748): LOGOS.BGF (the logos as video; music cue
+  [0x719] = 0xfe, then 0xff), TCD1?.SCR "Moscow, August 1991...", INTRO.BGF, TCD2?.SCR "Some days
+  before...", more video, a wait of 400 ticks, then the credits GENEA.SQX (@0x231e picks GENEA or,
+  at the end of the game, GENEZ by [0xe19]); a click or key ends them and the game starts.
+  `?` in TCD1?.SCR is the language letter (A, D, F, S).
+- Music cues: [0x719] is incremented and indexes the table at DS 0x776 (SQX) or 0x786 (M32 when
+  the MIDI driver is chosen): KURSK BUROKRAT GORBI2 GOULAG PARADISE MACHINE; -2 = MORNING,
+  -1 = CRYOMUS. The intro sets it to 0, so KURSK plays through the video and the credits.
+- Credits files (variant-A packed text): lines `# x y text` (x = centre, 0 = 160; y = top),
+  `#` alone ends a page (held 500 ticks), `# P n` ends one held n ticks, `# T n` shows portrait n
+  (end credits), `# X` stops. Player @0x893d: each page is drawn on black in 5 steps (level 10, 8,
+  6, 4, 2: es:[0x606] building up), held, then 5 steps out (es:[0x60a]), then 50 ticks of black.

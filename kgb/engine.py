@@ -14,6 +14,7 @@ the middle slot = inventory screen (and back), hourglass. I or Tab = inventory s
 import os
 import pickle
 import re
+import time
 
 from . import vm as V
 from .gamefiles import GameDir
@@ -37,6 +38,14 @@ NO_TARGET_SHIFT = 0x53
 # the screen; its buttons (DS 0x90: x1 x2 y1 y2 within the square) choose the pointer's verb
 # ([0x28e]); SMART POINTER (9) lets the target choose it again ([0x28f] = 0xff).
 CHOICE_ROW_H, CHOICE_ROWS_MAX, CHOICE_MAX_W, CHOICE_ARROW_W = 11, 5, 284, 14   # side columns 14 wide
+MENU_ROWS_MAX, MENU_MIN_W, MENU_HEADER_H = 9, 200, 14     # the port's own menus (settings ...)
+GAME_FADE_MS = 400                 # into the game after the opening; out of it on quitting
+QUIT_PROMPT_MS = 3000              # Esc with nothing to close asks for a second Esc this long
+# The full-screen list of saved games: a title bar, then rows with a picture on the right.
+THUMB_W, THUMB_H = 80, 37                                 # the room's 320 x 148, a quarter
+SAVES_X, SAVES_Y, SAVES_W, SAVES_ROW_H, SAVES_GAP, SAVES_SHOWN = 8, 22, 286, 41, 3, 4
+SAVES_BACK = (8, 3, 16, 15)                               # the way back, in the title bar
+SAVES_NEW = (238, 5, 70, 11)                              # save mode: "New save", in it too
 SQUARE_FRAME = 15
 SQUARE_BUTTONS = [(24, 71, 33, 48), (24, 47, 0, 15), (48, 71, 0, 15), (72, 95, 0, 15),
                   (0, 23, 16, 32), (72, 95, 16, 32), (0, 23, 33, 48), (72, 95, 33, 48),
@@ -55,6 +64,50 @@ PORTRAITS = {
 # Panel buttons (hit table DS 0x4, handler @0x03aa): settings (verb 32 on the room: the script's
 # menu), map, the middle slot (inventory / back to the room / put the item away), hourglass.
 SAVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "saves")
+# The port's settings (settings menu > Graphics): full screen or a window, the picture's size
+# (a whole multiple of 320 x 200) and the background around it. Only the original sharp pixels
+# for now (an upscaled set may come later).
+DEFAULT_OPTIONS = {"fullscreen": True, "scale": 3, "background": "textured", "graphics": "enhanced",
+                   "copy": "",         # copy: the game folder chosen (relative to the project)
+                   "music": "original"}  # the AdLib tunes, or "mt32" (settings menu > Music)
+MUSIC_DEVICES = ("original", "mt32")
+GRAPHICS = ("classic", "enhanced")     # enhanced: the port's own improvements, built up bit by bit
+BACKGROUNDS = ("textured", "black")    # around the picture: TAB.SCR's faces (make_backdrop) or black
+IN_USE = "\x01"                    # leads a menu line: the value in use (drawn as a mark)
+
+
+def options_path():
+    return os.path.join(SAVE_DIR, "options.json")
+
+
+def load_options():
+    import json
+    o = dict(DEFAULT_OPTIONS)
+    try:
+        with open(options_path(), encoding="utf-8") as f:
+            saved = json.load(f)
+        if isinstance(saved, dict):
+            o.update({k: v for k, v in saved.items() if k in o and type(v) is type(o[k])})
+    except (OSError, ValueError):
+        pass
+    o["scale"] = max(1, o["scale"])
+    if o["graphics"] not in GRAPHICS:
+        o["graphics"] = DEFAULT_OPTIONS["graphics"]
+    if o["background"] not in BACKGROUNDS:
+        o["background"] = DEFAULT_OPTIONS["background"]
+    if o["music"] not in MUSIC_DEVICES:
+        o["music"] = DEFAULT_OPTIONS["music"]
+    return o
+
+
+def save_options(options):
+    import json
+    try:
+        os.makedirs(SAVE_DIR, exist_ok=True)
+        with open(options_path(), "w", encoding="utf-8") as f:
+            json.dump(options, f, indent=1)
+    except OSError:
+        pass
 # The red outline under the pointer (recording of the original): the hit table's rectangles, edges inclusive.
 # The last is rewind (entry 4, @0x5b4b: snapshots the player and chapter state into a buffer and
 # opens its own screen); the port outlines it but does not rewind yet.
@@ -77,10 +130,12 @@ SMALL_SQUARE_FRAME = 14
 SMALL_SQUARE_BUTTONS = [(0, 30, 0, 15), (31, 61, 0, 15), (0, 30, 16, 31), (31, 61, 16, 31)]
 SMALL_SQUARE_VERBS = [0, 3, 10, 9]                 # LOOK USE DESTROY TAKE
 WAIT_MINUTES = 5                   # per click (the walkthrough: 4:00 -> 4:05); not traced yet
+WAIT_RATE = 300                    # the hourglass: game seconds a real second (5 minutes)
 
 _PLACEHOLDER = re.compile(r"<[0-9a-f]{3,4}>")
 _TARGET = re.compile(r"<1ff[ce]>")
 _HELD = re.compile(r"<1ffa>")
+_COMMAND = re.compile(r"\{cmd:([0-9a-f]{4})\}")
 
 
 YOU = -1          # Message.speaker for the player's own lines
@@ -102,6 +157,12 @@ class Message(str):
 # Timings from DOSBox captures of the original (70 frames a second).
 RECT_MS, DISSOLVE_MS, WIPE_MS = 215, 430, 285
 DIAG_MS = 1890                    # room change with no door: a ragged diagonal sweep (132 frames)
+UNROLL_MS = 1070                  # a loaded game rolls down: 149 rows, a retrace every other row
+TAKE_MS = 230                     # 0x6f5d: 16 steps, a retrace each, from the item to the slot
+TAKE_TO = (171, 180)              # ... the middle of the slot (0x0eeb)
+BLINK_MS = 160                    # pointer over something holding items: bit 3 of a 50 Hz count (0x57e7)
+# The box of what was found (0x0947): 149 x 51 at y 86, x = mouse x - 37 kept within 0..170.
+FOUND_W, FOUND_H, FOUND_Y, FOUND_X_MAX = 0x95, 0x33, 0x56, 0xAA
 TYPE_MS = 123                     # per letter of the chapter's sentence (a 24-tick pause)
 FAST_TYPE_MS = 15                 # per letter once the player clicks
 # Arriving at another place (@0x4ac4: room byte 1 differs): fade out, the travel picture
@@ -136,6 +197,10 @@ class Effect:
             self.duration = WIPE_MS
         elif kind == "diag":
             self.duration = DIAG_MS
+        elif kind == "unroll":
+            self.duration = UNROLL_MS
+        elif kind == "take":
+            self.duration = TAKE_MS
         else:
             self.duration = DISSOLVE_MS + (RECT_MS if door else 0)
         self.start = None
@@ -206,10 +271,22 @@ class Engine(Hooks):
         self.debug = debug
         self.pal = game.ui_palette()
         self.panel, _ = game.load_background("TAB")
-        self.cursors = game.load_bank("SPRITES")
+        self.cursors = game.cursor_bank()
         self.pack = None
         self.carry = {}           # chapter -> the byte the previous chapter handed it
         self.finished = False     # the script asked to quit (next_chapter 255)
+        self.jukebox = None       # kgb.music.Music when the game runs with sound
+        self.options = load_options()     # the port's settings (graphics), kept between runs
+        self.options_changed = False      # the window must be made again (run() does it)
+        self.screen_size = (1920, 1080)   # the desktop's size (run() sets it)
+        self._menu_stack = []             # the engine menus above the one shown (back goes up)
+        self._backtrack = None            # the game kept by cur[0x34] (see backtrack_point)
+        self.saves_view = None            # the full-screen list of saved games, when open
+        self.quit_prompt = 0              # until when (ms) "Press Esc again to quit" shows
+        self.restart_with = None          # settings > Game files: the copy to start again with
+        self._wait_line = None            # the wait's own line ("You wait…"): the clock runs under it
+        self.waiting, self._tick_ms = False, 0.0   # the hourglass: the clock runs (tick)
+        self.run_clock = False            # the window sets it: waits run on the clock
         self.load_chapter(chapter, room)
 
     # ---- chapter and rooms ----
@@ -230,7 +307,6 @@ class Engine(Hooks):
         self.vm.data[self.vm.cur + V.CARRY] = self.carry.get(chapter, 0)   # start_chapter @0x16ad
         self.messages, self.menu_parent, self._travel = [], None, []
         self.talk_with = None     # the character whose topics stay offered while you talk
-        self.last_line = None     # the last line a character said (shown with the replies)
         self.menu = None          # the engine's own menu: (header, [(text, has_children, action)])
         self.held = None          # inventory item in hand (the cursor)
         self.verb_mode = None     # a verb chosen from the right-click square; None = smart pointer
@@ -252,8 +328,11 @@ class Engine(Hooks):
         self._seen = None         # (room, {character: sprite}) the player last saw
         self._effects = []        # effects waiting for the next message
         self.tail_effects = []    # effects to play once every message has been read
+        self.found = None         # the box of what a search turned up (state 3)
+        self._click_x = SCREEN_W // 2
         self._action_link = None  # the door or object the player last used
         self._screens = {}
+        self._music_flag()
         self.vm.start()                              # the opening, in the script's start room
         if room and room != self.vm.room:
             self._travel = []
@@ -293,7 +372,8 @@ class Engine(Hooks):
     def screen_for(self, scene):
         """The 8-bit frame of a room with these characters (room and panel, no overlays)."""
         room, here = scene
-        key = (room, tuple(sorted(here.items())))
+        dark = self.darkness(room)
+        key = (room, tuple(sorted(here.items())), dark)
         if key not in self._screens:
             if len(self._screens) > 32:
                 self._screens = {}
@@ -304,9 +384,23 @@ class Engine(Hooks):
             for c, spr in here.items():               # a sprite this room lacks: the first zone (@0x47e0)
                 mine = [z.character[1] for z in zones if z.character and z.character[0] == c]
                 show.add(spr if spr in mine or not mine else mine[0])
-            render_room(self.pack, room, buf, hide=hide, show=show)
+            render_room(self.pack, room, buf, hide=hide, show=show, palette=self.pal,
+                        dark=dark, bottom=VIEW_H)
             self._screens[key] = buf
         return self._screens[key]
+
+    def darkness(self, room):
+        """How dark a room is drawn (KGBPRG 0x698b): 0 when lit; for an unlit room (room bit 2,
+        which the script clears when someone switches the light on) shade table 3, half
+        brightness, or 2 while the player's match burns (cur 0x48)."""
+        if not 1 <= room <= self.pack.room_count:
+            return 0
+        try:
+            if not self.vm.field(2, room, 0) & 0x20:
+                return 0
+        except Exception:
+            return 0
+        return 3 - (self.vm.cur_byte(0x48) & 1)
 
     def view_scene(self):
         """What the view shows now: the scene of the message on screen, else the room as it is."""
@@ -324,6 +418,8 @@ class Engine(Hooks):
         room = self.vm.room
         here = dict(self.vm.characters_in(room)) if 1 <= room <= self.pack.room_count else {}
         seen, self._seen = self._seen, (room, here)
+        was = getattr(self, "_rooms", {})            # where everyone was: the door they came by
+        self._rooms = {c: self.vm.field(1, c, V.CHR_ROOM) for c in range(1, self.vm.count(1))}
         if seen is None or not 1 <= room <= self.pack.room_count:
             return self._seen
         old, before = seen
@@ -334,7 +430,8 @@ class Engine(Hooks):
                 del now[c]
             for c in [c for c in here if c not in before]:
                 now[c] = here[c]
-                self._effects.append(Effect("in", (room, dict(now)), c, self._door(room, c, here[c])))
+                self._effects.append(Effect("in", (room, dict(now)), c,
+                                            self._door(room, c, here[c], was.get(c, 0))))
         elif 1 <= old <= self.pack.room_count:
             still = self.vm.characters_in(old)
             now = dict(before)
@@ -358,16 +455,33 @@ class Engine(Hooks):
             return None
         return next((z for z in self.pack.room(room).zones if z.link == link), None)
 
-    def _door(self, room, who, sprite):
-        """Where the rectangle starts or ends: the door the player used, if it is in this room,
-        else the door nearest the character (None: no door, the sprite only dissolves)."""
-        zones = self.pack.room(room).zones
-        z = self._door_zone(room, self._action_link)
-        if z is None or not (self.state.through(z.link, room) or 0):
-            me = next((q for q in zones if q.character and q.character == (who, sprite)), None)
-            mx = (me.x1 + me.x2) // 2 if me else SCREEN_W // 2
-            doors = [q for q in zones if q.link is not None and self.state.through(q.link, room)]
-            z = min(doors, key=lambda q: abs((q.x1 + q.x2) // 2 - mx), default=None)
+    def _door(self, room, who, sprite, other=None):
+        """Where the rectangle starts or ends (KGBPRG 0x483e): the door of the link joining the
+        player's room and `other`, the room the character goes to or comes from; failing that,
+        the room's one other link that leads somewhere; with several, none (the sprite only
+        dissolves)."""
+        if other is None:
+            other = self.vm.field(1, who, V.CHR_ROOM)
+        fallback = None
+        for link in range(1, self.state.link_count()):
+            a, b = self.state.link_ends(link)
+            if a == room:
+                if not b:
+                    continue
+                if b == other:
+                    fallback = link
+                    break
+            elif b == room:
+                if a == other:
+                    fallback = link
+                    break
+            else:
+                continue
+            fallback = link if fallback is None else -1      # a second one: no telling which
+        else:
+            if fallback == -1:
+                fallback = None
+        z = self._door_zone(room, fallback)
         return ((z.x1 + z.x2) // 2, (z.y1 + z.y2) // 2) if z else None
 
     def _queue(self):
@@ -393,12 +507,14 @@ class Engine(Hooks):
         return None
 
     def skip_effects(self):
-        """A click during an effect finishes it and the ones queued with it."""
+        """A click during an effect finishes it and the ones queued with it. Someone coming
+        in or going out cannot be cut short: the original draws the rectangle inside the
+        script's move (@0x4927) without reading the mouse, so the click is ignored."""
         q = self._queue()
         if q and q[0].start is not None and q[0].kind == "intro":
             return q[0].click(getattr(self, "_now", q[0].start))
-        if q and q[0].start is not None and q[0].kind == "travel":
-            return True                   # the palette fades of a journey run to the end
+        if q and q[0].start is not None and q[0].kind in ("travel", "in", "out"):
+            return True                   # these run to the end (a journey's palette fades too)
         if q and q[0].start is not None:
             q.clear()
             return True
@@ -419,14 +535,54 @@ class Engine(Hooks):
         self.vm.enter_room(self.room.number)
         self._settle()
 
-    def pass_time(self, minutes=WAIT_MINUTES):
+    def pass_time(self, minutes=WAIT_MINUTES, run=False):
         """The hourglass (@0x043b): verb 11 through section 0 ("You wait…"); time passes only if
-        the script left the verb alone (a pending cur[0x3f] situation takes the click instead)."""
+        the script left the verb alone (a pending cur[0x3f] situation takes the click instead).
+        With `run` the clock runs on screen (tick) until a click stops it or something happens;
+        without, `minutes` pass at once (tests, scripted play)."""
         self.menu = None
         self._action_link = None                      # no door used while waiting
         if self.vm.wait():
-            self.vm.advance(minutes=minutes)
+            if run:
+                self.waiting, self._tick_ms = True, 0.0
+                self._wait_line = self.messages[0] if self.messages else None
+            else:
+                self.vm.advance(minutes=minutes)
         self._settle()
+
+    def tick(self, ms):
+        """The clock running during a wait (the original's sub_0260 adds 3 seconds per count
+        of a timer not traced yet): WAIT_RATE game seconds a real second, so the minutes are
+        seen to pass. It stops once an event changes what is on screen: a line, a menu, an
+        effect, someone arriving or leaving, another room."""
+        if not self.waiting:
+            return False
+        if self.menu or self.saves_view or self.choice_box() or self._queue() or \
+                (self.messages and self.messages[0] != self._wait_line):
+            self.waiting = False
+            return False
+        self._tick_ms += min(ms, 100) * WAIT_RATE / 1000      # game seconds owed
+        step = int(self._tick_ms)
+        if not step:
+            return False
+        self._tick_ms -= step
+        before = (self.room.number, self.live_scene()[1:])
+        fired = self.vm.advance(seconds=step)
+        self._settle()
+        if fired and (self.messages[1:] or (self.messages and self.messages[0] != self._wait_line)
+                      or self.menu or self.choice_box() or self._queue()
+                      or (self.room.number, self.live_scene()[1:]) != before):
+            self.waiting = False
+        return True
+
+    def stop_waiting(self):
+        """A click or key while the clock runs stops it there (and puts the wait's line away)."""
+        if not self.waiting:
+            return False
+        self.waiting = False
+        if self.messages and self.messages[0] == self._wait_line:
+            self.back()
+        return True
 
     def _settle(self):
         """Follow travel requests and due events until nothing more happens."""
@@ -459,10 +615,36 @@ class Engine(Hooks):
     def save_path(self, slot):
         return os.path.join(SAVE_DIR, "KGBPY%d.SAV" % slot)
 
+    def save_slots(self):
+        """The slots that hold a saved game (no limit in the port; the original had 4)."""
+        out = []
+        try:
+            for name in os.listdir(SAVE_DIR):
+                m = re.fullmatch(r"KGBPY(\d+)\.SAV", name, re.I)
+                if m:
+                    out.append(int(m.group(1)))
+        except OSError:
+            pass
+        return sorted(out)
+
     def _mark_saves(self):
-        """cur[0x49..0x4c]: which slots hold a game (the script offers Load for those)."""
+        """Read every saved game's description. cur[0x49..0x4c]: slots 1-4's rating, 0 = free
+        (the script's own menu offers Load for the others; KGBPRG 0x1dc6 copies cur[0x42] there
+        and keeps the room's name as the slot's description, see _commands)."""
+        self.save_info = {}
+        for slot in self.save_slots():
+            try:
+                with open(self.save_path(slot), "rb") as f:
+                    info = pickle.load(f)
+            except (OSError, pickle.UnpicklingError, EOFError, AttributeError, ImportError):
+                continue
+            if isinstance(info, dict):
+                info.setdefault("time", os.path.getmtime(self.save_path(slot)))
+                self.save_info[slot] = info
         for k in range(4):
-            self.vm.data[self.vm.cur + 0x49 + k] = 1 if os.path.exists(self.save_path(k + 1)) else 0
+            info = self.save_info.get(k + 1)
+            rating = max(1, min(255, int(info.get("rating", 1)))) if info else 0
+            self.vm.data[self.vm.cur + 0x49 + k] = rating
 
     def _save_or_load(self):
         """The settings menu's slots set cur[0x4d]: 128 + n saves in slot n, n loads it. The
@@ -476,15 +658,30 @@ class Engine(Hooks):
         elif v <= 4:
             self.load_game(v)
 
+    def _state(self, room=None):
+        return {"version": 1, "edition": self.game.edition,
+                "chapter": self.chapter, "lang": self.lang, "data": bytes(self.vm.data),
+                "carrying": self.vm.carrying, "carry": dict(self.vm.carry), "carry_engine": dict(self.carry),
+                "room": room or self.room.number, "visited": sorted(self.visited), "held": self.held,
+                "verb_mode": self.verb_mode,
+                "desc": self.room_name(), "rating": self.vm.cur_byte(0x42), "time": time.time(),
+                "clock": self.clock_text()}
+
     def save_game(self, slot):
         os.makedirs(SAVE_DIR, exist_ok=True)
-        state = {"version": 1, "chapter": self.chapter, "lang": self.lang, "data": bytes(self.vm.data),
-                 "carrying": self.vm.carrying, "carry": dict(self.vm.carry), "carry_engine": dict(self.carry),
-                 "room": self.room.number, "visited": sorted(self.visited), "held": self.held,
-                 "verb_mode": self.verb_mode}
+        state = self._state()
+        try:
+            state["thumb"] = self.thumbnail()
+        except Exception:
+            pass
         with open(self.save_path(slot), "wb") as f:
             pickle.dump(state, f)
         self._mark_saves()
+
+    def backtrack_point(self):
+        """The script wrote cur[0x34] (@0x3a50 -> sub_1e51): the game as it is now is kept in
+        memory; after a failure, next_chapter 253 comes back here (sub_1f8f)."""
+        self._backtrack = self._state(self.vm.cur_byte(V.CUR_ROOM) or None)
 
     def load_game(self, slot):
         try:
@@ -492,6 +689,20 @@ class Engine(Hooks):
                 state = pickle.load(f)
         except (OSError, pickle.UnpicklingError, EOFError):
             return False
+        if not self.save_fits(state):
+            return False
+        return self._restore(state)
+
+    def save_fits(self, info):
+        """A save keeps the script's memory as it is, and each release lays it out its own way
+        (chapter 1: 52734 bytes in Conspiracy, 51966 on the floppy disks, 51198 in the beta),
+        so only the release that made it can load it. Saves from before the release was kept
+        are taken as this one's."""
+        return info.get("edition", self.game.edition) == self.game.edition
+
+    def _restore(self, state):
+        """Saved game or backtrack point: the chapter, the script's memory, then the room, which
+        rolls down over the old screen (@0x1f38..0x1f61, the same for both)."""
         self.carry = dict(state.get("carry_engine", {}))
         self.load_chapter(state["chapter"])
         self.vm.data[:] = state["data"]
@@ -500,21 +711,30 @@ class Engine(Hooks):
         self.messages, self._effects, self.tail_effects = [], [], []
         self.visited = set(state.get("visited", ()))
         self.held, self.verb_mode, self.mode = state.get("held"), state.get("verb_mode"), None
+        self.saves_view = None
         self.goto(state["room"])
         self._seen = self.live_scene()
         self._mark_saves()
+        self._music_flag()                           # @0x1f39
+        # The loaded room rolls down over the old screen (@0x1f61, driver entry 0xd4).
+        self.tail_effects = [Effect("unroll", self._seen, to=self._seen)]
         return True
 
     def _next_chapter(self):
         """Leave the chapter when the script set next_chapter (main loop @0x002b), once the
-        last message has been read: another chapter, 252 a new game, 254 this chapter again,
-        255 quit. 253 (restore a saved game) does nothing yet."""
+        last message has been read: another chapter, 252 a new game, 253 back to the backtrack
+        point (after a failure; sub_1f8f), 254 this chapter again, 255 quit."""
         v = self.vm.cur_byte(V.NEXT_CHAPTER)
         if self.messages or v == self.chapter:
             return False
         if v == 255:
             self.finished = True
             return False
+        if v == 253:
+            if self._backtrack:
+                self._restore(self._backtrack)
+                return True
+            v = self.chapter                         # nothing kept: the chapter again
         if v == 252:
             v = 1
         elif v == 254:
@@ -595,6 +815,25 @@ class Engine(Hooks):
     def travel(self, room):
         self._travel.append(room)
         self._observe()
+
+    def music(self, flags):
+        """The settings menu turned the music on or off (cur[0x52] bit 0; @0x395d: on starts
+        the next tune, off stops it). Only a change of the music bit counts here, so that
+        switching sound effects leaves the tune alone."""
+        m = self.jukebox
+        if not m:
+            return
+        if flags & 1 and not m.playing:
+            m.start()
+        elif not flags & 1 and m.playing:
+            m.stop()
+
+    def _music_flag(self):
+        """Tell the script whether music plays (@0x1b57 writes [0x4d5] into cur[0x52])."""
+        m = self.jukebox
+        if m and m.available:
+            c = self.vm.cur + V.SOUND
+            self.vm.data[c] = (self.vm.data[c] & ~1 & 0xFF) | int(m.playing)
 
     # ---- names ----
     def name(self, kind, n, article=True):
@@ -745,28 +984,135 @@ class Engine(Hooks):
         if held and kind == V.CHR:
             self.subject = (V.ITEM, held)             # @0x0765: <1ffc> names the item ("doesn't want the …")
         self.talk_with = self.vm.talking = None
-        self.last_line = None                         # a new talk starts without the old blue line
         self.vm.act(verb, kind, n, held)
         if kind == V.CHR and self.vm.talking == n and self.vm.choices():
             self.talk_with = n                        # the talk menu is open
         if held:
             self._end_sentence()
             self.held = None                          # back in the pocket after use
-        if verb in (V.INSPECT, V.USE_ON) and kind == V.LINK:
-            self._offer_found(n)
-        if verb == V.INSPECT and kind == V.CHR:
-            self._offer_searched(n)
+        self._open_found(kind, n)
         self._settle()
 
-    def _offer_searched(self, who):
-        items = self.vm.searched(who)
-        if items and not self.vm.choices():
-            take = [(self._take_text(i), False, (lambda i=i: self._take_from(i, who))) for i in items]
-            self.menu = (self.name(V.CHR, who) + ":", take)
+    # ---- what a container or a character holds (KGBPRG 0x0866-0x0a65, 0x0e00-0x0f44) ----
+    def found_items(self, kind, n):
+        """Items at a target as the program lists them (0x0ba2 / 0x0c18, list DS 0x2cb): for a
+        character those whose holder (+5) is them, if their record allows it (variable 0x2a00|n);
+        for a link the items whose room (+3) and link (+4) are here and it, for the room itself
+        link 0. Item 3 comes first when a flag says so (0x3f00|n, 0x9f00|link, 0x5dfe). The
+        search starts at item 4, as the scripts' own loops do."""
+        vm, out = self.vm, []
+        try:
+            if kind == V.CHR:
+                if not vm.get((0x2A << 8) | n):
+                    return []
+                if vm.get((0x3F << 8) | n):
+                    out.append(3)
+                out += [i for i in range(4, vm.count(3)) if vm.field(3, i, V.ITEM_OWNER) == n]
+            else:
+                link = n if kind == V.LINK else 0
+                if vm.get((0x9F << 8) | link if link else 0x5DFE):
+                    out.append(3)
+                room = self.room.number
+                out += [i for i in range(4, vm.count(3)) if vm.field(3, i, V.ITEM_ROOM) == room
+                        and vm.field(3, i, V.ITEM_LINK) == link]
+        except (IndexError, KeyError):
+            return out
+        return [i for i in out if vm.field(3, i, V.ITEM_NAME, True)]
 
-    def _take_from(self, item, who):
-        self.vm.take_from(item, who)
-        self._offer_searched(who)
+    def _open_found(self, kind, n):
+        """The script sets cur[0x45] when a search turned something up (after "You find ..."):
+        the program then shows what is there in a box (0x0879, state 3)."""
+        if not self.vm.cur_byte(0x45):
+            return
+        self.vm.data[self.vm.cur + 0x45] = 0
+        if kind not in (V.CHR, V.LINK, V.ROOM):
+            return
+        items = self.found_items(kind, n)
+        if items:
+            x = max(0, min(FOUND_X_MAX, self._click_x - 0x25))
+            self.found = {"target": (kind, n), "items": items, "scroll": 0, "x": x}
+
+    def found_box(self):
+        """(x1, y1, x2, y2) of the box while it is up and nothing is being said, else None."""
+        if not self.found or self.messages or self.playing():
+            return None
+        x = self.found["x"]
+        return x, FOUND_Y, x + FOUND_W, FOUND_Y + FOUND_H
+
+    def found_spots(self, found=None):
+        """[(item, centre, hit rect)] for the items shown (8 at most, 4 a row; 0x099c, 0x09fd)."""
+        f = found or self.found
+        if not f:
+            return []
+        x, out = f["x"], []
+        for k, i in enumerate(f["items"][f["scroll"]:f["scroll"] + 8]):
+            col, row = k % 4, k // 4
+            cx, cy = x + 30 + 30 * col, FOUND_Y + 14 + 24 * row
+            x1, y1 = x + 15 + 30 * col, FOUND_Y + 2 + 24 * row
+            out.append((i, (cx, cy), (x1, y1, x1 + 29, y1 + 23)))
+        return out
+
+    def found_buttons(self):
+        """{'close': rect, 'up': rect or None, 'down': rect or None} (0x2a7b: the left column
+        closes, the right one scrolls by 4)."""
+        box = self.found_box()
+        if not box:
+            return {}
+        x1, y1, x2, y2 = box
+        cy = (y1 + y2) // 2
+        more = len(self.found["items"]) - self.found["scroll"] > 8
+        return {"close": (x1 + 2, cy - 7, x1 + 11, cy + 9),
+                "up": (x2 - 10, y1 + 2, x2 - 1, y1 + 16) if self.found["scroll"] else None,
+                "down": (x2 - 10, y2 - 16, x2 - 1, y2 - 2) if more else None}
+
+    def found_at(self, x, y):
+        for i, _, (x1, y1, x2, y2) in self.found_spots():
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return i, (x1, y1, x2, y2)
+        return None
+
+    def found_click(self, x, y):
+        """A click while the box is up: an item is taken, the columns close or scroll; the rest
+        of the screen does not answer (state 3)."""
+        def inside(r):
+            return r and r[0] <= x <= r[2] and r[1] <= y <= r[3]
+        b = self.found_buttons()
+        if inside(b.get("close")):
+            self.found = None
+        elif inside(b.get("up")):
+            self.found["scroll"] = max(0, self.found["scroll"] - 4)
+        elif inside(b.get("down")):
+            self.found["scroll"] += 4
+        else:
+            hit = self.found_at(x, y)
+            if hit:
+                self._take_found(*hit)
+        return True
+
+    def _take_found(self, item, rect):
+        """0x0e63: the item goes in cur_t3 / cur_t32 and the script's Take runs; if the player
+        now has it, a rectangle carries it to the middle slot (0x6f5d). Then the box shows what
+        is left, or closes."""
+        f = self.found
+        snapshot = dict(f, items=list(f["items"]))
+        kind, n = f["target"]
+        self.subject = (V.ITEM, item)
+        if kind == V.CHR:
+            self.vm.take_from(item, n)
+        else:
+            self.vm.take(item, n if kind == V.LINK else 0)
+        if self.vm.field(3, item, V.ITEM_OWNER) == V.CARRIED:
+            e = Effect("take", self._observe())
+            e.box, e.found = rect, snapshot
+            self._effects.append(e)
+        items = self.found_items(kind, n)
+        if items:
+            f["items"] = items
+            if f["scroll"] >= len(items):
+                f["scroll"] = 0
+        else:
+            self.found = None
+        self._settle()
 
     def go_through(self, link):
         said = len(self.messages)
@@ -781,26 +1127,11 @@ class Engine(Hooks):
     def use_door(self, z):
         self.go_through(z.link)
 
-    def _offer_found(self, link):
-        if self.vm.field(4, link, 0) & 0x04:          # locked (bit 5): you found nothing
-            return
-        items = self.vm.items_at(self.room.number, link)
-        if items:
-            take = [(self._take_text(i), False, (lambda i=i: self._take(i, link))) for i in items]
-            self.menu = (self.name(V.LINK, link)[:1].upper() + self.name(V.LINK, link)[1:] + ":", take)
-
     def _take_text(self, i):
         kind = self.vm.field(3, i, V.ITEM_TYPE)
         if kind in (25, 26):                          # money: the amount is the item's word 7
             return "Take the %d %s." % (self.vm.field(3, i, 14, True), "rubles" if kind == 25 else "dollars")
         return self.verb_text(V.TAKE, V.ITEM, i)
-
-    def _take(self, item, link):
-        self.subject = (V.ITEM, item)
-        self.vm.take(item, link)
-        self._settle()
-        if not self.vm.choices():
-            self._offer_found(link)                   # the rest of what is there
 
     def verb_menu(self, target):
         kind, n = target
@@ -845,6 +1176,319 @@ class Engine(Hooks):
         self.held = None
         self.menu = None
 
+    # ---- the port's settings menu (the panel's left button) ----
+    def settings_menu(self):
+        """The port's own settings, in place of the script's menu (verb 32 on the room): saved
+        games without a slot limit, graphics, music, restart and quit. A click outside closes it,
+        the left column goes back up a level, the wheel scrolls it."""
+        items = [("Ask for a hint", False, self.hint),
+                 ("Save game", False, self._save_menu)]
+        if self.save_info:
+            items.append(("Load game", False, self._load_menu))
+        items.append(("Game files", True, self._game_files_menu))
+        items += [("Graphics", True, self._graphics_menu),
+                  ("Music\t" + self._music_text(), True, self._music_menu)]
+        if self._backtrack and self.vm.cur_byte(V.BACKTRACK):
+            items.append(("Backtrack to " + self.room_name(self._backtrack["room"]), False,
+                          lambda: self._leave(253)))
+        items += [("Restart this chapter", False, lambda: self._leave(254)),
+                  ("Start a new game", False, lambda: self._leave(252)),
+                  ("Quit", False, self._quit)]
+        self.menu = ("Settings", items)
+
+    def _slot_label(self, slot):
+        info = self.save_info.get(slot, {})
+        when = time.strftime("%d %b %H:%M", time.localtime(info.get("time", 0)))
+        where = info.get("desc") or "?"
+        return "%d. %s - chapter %s, %s (%s)" % (slot, when, info.get("chapter", "?"),
+                                                where[:1].upper() + where[1:], info.get("clock", ""))
+
+    def _recent_slots(self):
+        return sorted(self.save_info, key=lambda s: -self.save_info[s].get("time", 0))
+
+    def _save_menu(self):
+        self._open_saves("save")
+
+    def _load_menu(self):
+        self._open_saves("load")
+
+    def _open_saves(self, kind):
+        """The full-screen list of saved games (Display.saves_screen); the settings menu closes
+        behind it and comes back when it is left without saving or loading."""
+        self.menu, self._menu_stack = None, []
+        self.saves_view = {"kind": kind, "scroll": 0}
+
+    def saves_entries(self):
+        """What the list holds: the saves, newest first (a new one is its own button)."""
+        return self._recent_slots()
+
+    def saves_rows(self):
+        """[(slot or None for a new save, (x, y, w, h))] of the rows on screen."""
+        entries = self.saves_entries()
+        top = max(0, min(self.saves_view["scroll"], len(entries) - SAVES_SHOWN))
+        self.saves_view["scroll"] = top
+        out = []
+        for k, slot in enumerate(entries[top:top + SAVES_SHOWN]):
+            out.append((slot, (SAVES_X, SAVES_Y + k * (SAVES_ROW_H + SAVES_GAP), SAVES_W, SAVES_ROW_H)))
+        return out
+
+    def saves_arrows(self):
+        """(up rect or None, down rect or None) in the column right of the rows."""
+        n = len(self.saves_entries())
+        top = self.saves_view["scroll"]
+        ax = SAVES_X + SAVES_W + 3
+        bottom = SAVES_Y + SAVES_SHOWN * (SAVES_ROW_H + SAVES_GAP) - SAVES_GAP
+        return ((ax, SAVES_Y, 14, 14) if top > 0 else None,
+                (ax, bottom - 14, 14, 14) if top + SAVES_SHOWN < n else None)
+
+    def saves_text(self, slot):
+        """The row's lines: (heading, place, chapter and the game's clock, date saved)."""
+        info = self.save_info.get(slot, {})
+        when = time.strftime("%d %b %Y, %H:%M", time.localtime(info.get("time", 0)))
+        if not self.save_fits(info):
+            when = "Made with " + info["edition"]
+        return ("Save %d" % slot, self._place(info.get("desc") or "?"),
+                "Chapter %s, %s" % (info.get("chapter", "?"), info.get("clock", "")), when)
+
+    @staticmethod
+    def _place(name):
+        return name[:1].upper() + name[1:]
+
+    def saves_click(self, x, y):
+        if SAVES_BACK[0] <= x < SAVES_BACK[0] + SAVES_BACK[2] and \
+                SAVES_BACK[1] <= y < SAVES_BACK[1] + SAVES_BACK[3]:
+            return self.back()
+        if self.saves_view["kind"] == "save" and SAVES_NEW[0] <= x < SAVES_NEW[0] + SAVES_NEW[2] \
+                and SAVES_NEW[1] <= y < SAVES_NEW[1] + SAVES_NEW[3]:
+            self.saves_view = None
+            self.save_game(max(self.save_slots() or [0]) + 1)
+            return True
+        up, down = self.saves_arrows()
+        for rect, step in ((up, -1), (down, 1)):
+            if rect and rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]:
+                self.saves_view["scroll"] += step
+                return True
+        for slot, (rx, ry, rw, rh) in self.saves_rows():
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                kind = self.saves_view["kind"]
+                if kind == "load" and not self.save_fits(self.save_info.get(slot, {})):
+                    return True                       # another release's save: not here
+                self.saves_view = None
+                if kind == "save":
+                    self.save_game(slot)                  # over this one
+                else:
+                    self.load_game(slot)
+                return True
+        return True
+
+    def saves_at(self, x, y):
+        if not self.saves_view:
+            return None
+        return next((r for s, r in self.saves_rows()
+                     if r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]
+                     and (self.saves_view["kind"] == "save" or
+                          self.save_fits(self.save_info.get(s, {})))), None)
+
+    def thumbnail(self):
+        """The room as it is (no menus), shrunk to THUMB_W x THUMB_H: (w, h, RGB bytes), each
+        pixel the mean of a 4 x 4 block."""
+        buf, pal = self.screen_for(self.live_scene()), self.pal
+        out = bytearray()
+        for ty in range(THUMB_H):
+            for tx in range(THUMB_W):
+                r = g = b = 0
+                for yy in range(4):
+                    row = (ty * 4 + yy) * SCREEN_W + tx * 4
+                    for xx in range(4):
+                        c = pal[buf[row + xx]]
+                        r += c[0]
+                        g += c[1]
+                        b += c[2]
+                out += bytes((r >> 4, g >> 4, b >> 4))
+        return THUMB_W, THUMB_H, bytes(out)
+
+    def _graphics_menu(self):
+        """Each setting: its name on the left, what it is set to on the right; it opens the list
+        of its choices (the one in use marked)."""
+        o = self.options
+        items = [("Display\t" + ("Full screen" if o["fullscreen"] else "Windowed"), True, self._display_menu),
+                 ("Resolution\t" + self._resolution_text(o["scale"]), True, self._resolution_menu),
+                 ("Mode\t" + o["graphics"].capitalize(), True, self._mode_menu),
+                 ("Background\t" + o["background"].capitalize(), True, self._background_menu)]
+        self.menu = ("Graphics", items)
+
+    def copies(self):
+        """[(folder relative to the project, edition)] of the game copies in the project."""
+        if not hasattr(self, "_copies"):
+            from .gamefiles import project_copies
+            try:
+                self._copies = [(self._rel(p), ed) for p, ed in project_copies()]
+            except OSError:
+                self._copies = []
+        return self._copies
+
+    @staticmethod
+    def _rel(path):
+        """A folder as the settings keep it: relative to the project when it is inside."""
+        from .gamefiles import PROJECT_DIR
+        try:
+            rel = os.path.relpath(path, PROJECT_DIR)
+        except ValueError:                            # another drive
+            return path
+        return path if rel.startswith("..") else rel
+
+    def _copy_name(self, root):
+        rel = os.path.normcase(self._rel(root))
+        return next((ed for f, ed in self.copies() if os.path.normcase(f) == rel), self.game.edition)
+
+    def copy_text(self):
+        return "Playing %s from %s" % (self.game.edition, self._rel(self.game.root))
+
+    def _game_files_menu(self):
+        """Settings > Game files: the release playing (picking another copy restarts the game
+        with it) and the folder it is read from."""
+        n = len(self.copies())
+        items = [("Release\t" + self.game.edition, n > 1,
+                  self._copies_menu if n > 1 else self._game_files_menu),
+                 ("Folder\t" + self._rel(self.game.root), False, self._game_files_menu)]
+        self.menu = ("Game files", items)
+
+    def _copies_menu(self):
+        """Settings > Game files: the copies found; picking another restarts the game with it."""
+        here = os.path.normcase(self._rel(self.game.root))
+        items = []
+        for folder, ed in self.copies():
+            mine = os.path.normcase(folder) == here
+            items.append(((IN_USE if mine else "") + "%s (%s)" % (ed, folder), False,
+                          (lambda f=folder, m=mine: self._switch_copy(f, m))))
+        self.menu = ("Game files", items)
+
+    def _switch_copy(self, folder, same):
+        self.menu, self._menu_stack = None, []
+        if same:
+            return
+        from .gamefiles import PROJECT_DIR
+        self.options["copy"] = folder
+        save_options(self.options)
+        self.restart_with = os.path.join(PROJECT_DIR, folder)
+        self.finished = True
+
+    def _mode_menu(self):
+        self._choice("Mode", [("Classic", "classic"), ("Enhanced (default)", "enhanced")],
+                     "graphics")
+
+    def _background_menu(self):
+        self._choice("Background", [("Textured (default)", "textured"), ("Black", "black")],
+                     "background")
+
+    def _resolution_text(self, k):
+        return "%d x %d" % (SCREEN_W * k, SCREEN_H * k)
+
+    def _choice(self, title, options, key):
+        """A list of a setting's values [(text, value)]; picking one sets it and goes back up."""
+        items = [((IN_USE if self.options[key] == v else "") + text, False,
+                  (lambda v=v: self._set_option(key, v))) for text, v in options]
+        self.menu = (title, items)
+
+    def _display_menu(self):
+        self._choice("Display", [("Windowed", False), ("Full screen", True)], "fullscreen")
+
+    def max_scale_for(self, fullscreen):
+        """The largest whole multiple of 320 x 200 the screen holds: all of it in full screen,
+        less the title bar and task bar in a window."""
+        w, h = self.screen_size
+        if not fullscreen:
+            w, h = w - 16, h - 100
+        return max(1, min(w // SCREEN_W, h // SCREEN_H))
+
+    def _resolution_menu(self):
+        """From the game's default size (960 x 600) up to the largest the screen holds (smaller
+        ones too when even the default does not fit)."""
+        top = self.max_scale_for(self.options["fullscreen"])
+        low = min(DEFAULT_OPTIONS["scale"], top)
+        opts = [(self._resolution_text(k) + (" (default)" if k == DEFAULT_OPTIONS["scale"] else ""), k)
+                for k in range(low, top + 1)]
+        self._choice("Resolution", opts, "scale")
+
+    def _set_option(self, key, value):
+        self.options[key] = value
+        top = self.max_scale_for(self.options["fullscreen"])
+        self.options["scale"] = min(self.options["scale"], top)   # a window must fit the screen
+        save_options(self.options)
+        self.options_changed = True
+        if self._menu_stack:
+            self._menu_stack.pop()                    # the old Graphics level: shown afresh
+        self._graphics_menu()                         # back up, showing the new value
+
+    def _music_on(self):
+        if self.jukebox and self.jukebox.available:
+            return self.jukebox.playing
+        return bool(self.vm.cur_byte(V.SOUND) & 1)
+
+    def _music_text(self):
+        if not self._music_on():
+            return "Off"
+        return "MT-32" if self.options["music"] == "mt32" else "Original"
+
+    def _music_menu(self):
+        """Settings > Music: the game's AdLib tunes (Original), its MT-32 tunes, or none. MT-32
+        needs the .M32 files (not in the beta) and a MIDI output on this computer."""
+        now = self._music_text()
+        mt32 = bool(self.jukebox and self.jukebox.mt32_available())
+
+        def row(text, mark, value):
+            return (IN_USE if now == mark else "") + text, False, lambda: self._set_music(value)
+        items = [row("Original (default)", "Original", "original"),
+                 row("MT-32", "MT-32", "mt32") if mt32 else
+                 ("MT-32 (not available)", False, self._music_menu),
+                 row("Off", "Off", None)]
+        self.menu = ("Music", items)
+
+    def _set_music(self, device):
+        """Pick the music: "original", "mt32", or None for off (cur[0x52] bit 0, as the
+        game's own menu does)."""
+        if device:
+            self.options["music"] = device
+            save_options(self.options)
+            if self.jukebox:
+                self.jukebox.set_device(device)
+        c = self.vm.cur + V.SOUND
+        self.vm.data[c] = (self.vm.data[c] & 0xFE) | int(device is not None)   # bit 0: music
+        self.music(self.vm.data[c])
+        if self._menu_stack:
+            self._menu_stack.pop()                    # the old Settings level: shown afresh
+        self.settings_menu()
+
+    def _leave(self, code):
+        """Restart the chapter (254) or the game (252), as the script's menu does (@0x002b)."""
+        self.menu, self._menu_stack = None, []
+        self.vm.data[self.vm.cur + V.NEXT_CHAPTER] = code
+        self._next_chapter()
+
+    def hint(self):
+        """A word from Rukov's father (kgb/hints.py), as red narration."""
+        from .hints import Hints
+        if not hasattr(self, "hints"):
+            self.hints = Hints(self.game)
+        self.menu, self._menu_stack = None, []
+        self._piece(self.hints.ask(self), False, 0)
+
+    def _quit(self):
+        self.menu, self._menu_stack = None, []
+        self.finished = True
+
+    def scroll(self, steps):
+        """The mouse wheel: scroll the menu or the box of found items (down for steps > 0)."""
+        if self.saves_view:
+            self.saves_view["scroll"] = max(0, self.saves_view["scroll"] + steps)
+            self.saves_rows()                         # clamps it
+        elif self.found_box():
+            f = self.found
+            f["scroll"] = max(0, min(f["scroll"] + 4 * steps, max(0, (len(f["items"]) - 5) // 4 * 4)))
+        elif self.choice_box():
+            self.choice_scroll = max(0, self.choice_scroll + steps)
+            self.choice_box()                         # clamps it to the last full page
+
     # ---- choices: the engine's own menu, else the script's ----
     def choice_list(self):
         """(header, [(entry, text, has_children)]) for the menu being shown."""
@@ -858,6 +1502,31 @@ class Engine(Hooks):
         items = [(e, self._choice_text(off), kids) for e, off, h, kids in self.vm.choices(self.menu_parent)]
         return None, items          # no "You say" heading over a topic's replies (as in the original)
 
+    def _commands(self, text):
+        """Fill the phrase's command tokens (KGBPRG 0x3f6e): a constant (0xc000 + n) or a word
+        field of a table (room[0].name, as "Backtrack to <the room>") prints the phrase it holds
+        (low 12 bits); 0x10ad..0x10b0 print slot k's saved description (DS 0x3d68 + 128 k);
+        any other ref prints that variable as a number (0x10a1 + k is cur[0x49 + k], the slot's
+        rating)."""
+        def phrase(n):
+            n &= 0xFFF
+            return " " + self.text.get(n) if n and self.text.get(n) else ""
+
+        def fill(m):
+            ref = int(m.group(1), 16)
+            if ref & 0xE000 == 0xC000:
+                return phrase(ref)
+            if 0x10AD <= ref <= 0x10B0:
+                d = self.save_info.get(ref - 0x10AD + 1, {}).get("desc", "")
+                return " " + d if d else ""
+            try:
+                if ref & 0xE000 and (ref >> 8) & 0x18 == 0x18:
+                    return phrase(self.vm.get(ref))
+                return " %d" % self.vm.get(ref)
+            except Exception:
+                return ""
+        return _COMMAND.sub(fill, text)
+
     def _entry_text(self, entry):
         return self._choice_text(int.from_bytes(self.vm.data[entry + 2:entry + 4], "little"))
 
@@ -867,7 +1536,7 @@ class Engine(Hooks):
         if who:                                       # <1ffe> = the conversation partner (@0x30d2)
             self.subject = (V.CHR, who)
         try:
-            return self._fill(self.text.at(offset)).strip()
+            return self._fill(self._commands(self.text.at(offset, inline=True))).strip()
         except Exception:
             return "?"
         finally:
@@ -875,9 +1544,15 @@ class Engine(Hooks):
 
     def choose(self, entry, has_children):
         if self.menu:
-            action = self.menu[1][entry][2]
+            shown = self.menu
+            _, kids, action = shown[1][entry]
             self.menu = None
             action()
+            if self.menu is None:
+                self._menu_stack = []                 # done: the whole menu closes
+            elif kids:
+                self._menu_stack.append(shown)        # a level down; back comes up here
+            self.choice_scroll = 0 if kids else self.choice_scroll
             return
         if has_children:
             self.menu_parent = entry
@@ -951,36 +1626,56 @@ class Engine(Hooks):
 
     def choice_box(self):
         """(x, y, w, h, header, [(entry, lines, kids, rect)]) or None: the beige reply panel, laid
-        out like @0x2740: each reply is its text width + 12 (at most 284; a longer one takes two
-        rows), the panel is the widest + 30, centred; 11-pixel rows, 3 to 5 shown, centred on
-        y 128; more rows scroll with the arrows in the right-hand column."""
+        out like @0x2740: each reply is its text width + 12 (at most 284; a longer one wraps
+        inside one taller bar), the panel is the widest + 30, centred; 11-pixel text rows, 3 to
+        5 shown, centred on y 128; more replies scroll with the arrows in the right-hand column.
+        A wrapped reply's `line` holds its lines joined by newlines."""
         if self.messages:
             return None
         header, items = self.choice_list()
         if not items and not (self.menu and header):
             return None
-        rows = []                                     # (entry, line, kids, first row of the entry)
-        if header:
-            rows.append((None, header, False, True))
-        widest = self.small_width(header) + 12 if header else 0
+        entries = []                                  # (entry, [lines], kids)
+        # The port's menus: the title in a bar of its own above the rows (not a row: nothing to
+        # click), more rows and a wider panel than the script's reply panel.
+        widest = max(self.small_width(header) + 24, MENU_MIN_W) if header else 0
         for e, text, kids in items:
+            if "\t" in text:                          # a setting: name and value, apart
+                key, value = text.split("\t", 1)
+                w = self.small_width(key) + self.small_width(value) + 36 + (8 if kids else 0)
+                widest = max(widest, min(w, CHOICE_MAX_W))
+                entries.append((e, [text], kids))
+                continue
             w = self.small_width(text) + 12 + (8 if kids else 0)
-            lines = [text] if w <= CHOICE_MAX_W else self._wrap_small(text, CHOICE_MAX_W - 12)
+            lines = [text] if w <= CHOICE_MAX_W else self._wrap_small(text, CHOICE_MAX_W - 12 - (8 if kids else 0))
             widest = max(widest, min(w, CHOICE_MAX_W))
-            for k, line in enumerate(lines):
-                rows.append((e, line, kids and k == len(lines) - 1, k == 0))
-        shown = max(3, min(CHOICE_ROWS_MAX, len(rows)))
-        self.choice_scroll = max(0, min(getattr(self, "choice_scroll", 0), len(rows) - shown))
+            entries.append((e, lines, kids))
+        total = sum(len(lines) for _, lines, _ in entries)
+        shown = max(3, min(MENU_ROWS_MAX if header else CHOICE_ROWS_MAX, total))
+        # The last scroll position that still fills the panel, then the replies that fit.
+        last, used = len(entries), 0
+        while last > 0 and used + len(entries[last - 1][1]) <= shown:
+            last -= 1
+            used += len(entries[last][1])
+        self.choice_scroll = max(0, min(getattr(self, "choice_scroll", 0), last))
         w = widest + 30
         x = (SCREEN_W - w) // 2
         h = shown * CHOICE_ROW_H
         y = 128 - h // 2
-        out, by_entry = [], {}
-        for r, (e, line, kids, first) in enumerate(rows[self.choice_scroll:self.choice_scroll + shown]):
-            rect = (x + CHOICE_ARROW_W, y + r * CHOICE_ROW_H, w - 2 * CHOICE_ARROW_W - 1, CHOICE_ROW_H)
-            out.append((e, line, kids, rect))
-        self._choice_more = (self.choice_scroll > 0, self.choice_scroll + shown < len(rows))
-        return x, y, w, h, None, out
+        if header:                                    # the menu and its title bar, in the view
+            y = max(MENU_HEADER_H + 4, (VIEW_H - h + MENU_HEADER_H) // 2)
+        out, row, k = [], 0, self.choice_scroll
+        while k < len(entries):
+            e, lines, kids = entries[k]
+            n = len(lines)
+            if row + n > shown and row:
+                break
+            rect = (x + CHOICE_ARROW_W, y + row * CHOICE_ROW_H, w - 2 * CHOICE_ARROW_W - 1, n * CHOICE_ROW_H)
+            out.append((e, "\n".join(lines), kids, rect))
+            row += n
+            k += 1
+        self._choice_more = (self.choice_scroll > 0, k < len(entries))
+        return x, y, w, h, header, out
 
     def choice_arrows(self):
         """((up rect or None), (down rect or None)) in the panel's right-hand column."""
@@ -994,16 +1689,22 @@ class Engine(Hooks):
                 (ax, y + h - 15, CHOICE_ARROW_W - 1, 14) if down else None)
 
     def choice_back(self):
-        """The left column: (rect, True when it leads back to the parent menu)."""
+        """The left column: (rect, True when it leads back to the parent menu); at the top level
+        the square that closes the panel, or None while a reply must be picked (@0x2ae3)."""
         box = self.choice_box()
         if not box:
             return None
+        if self.menu_parent is None and not self.menu and self.vm.must_answer():
+            return None
         x, y, w, h = box[:4]
-        return (x + 1, y + 1, CHOICE_ARROW_W - 2, h - 2), self.menu_parent is not None
+        sub = self.menu_parent is not None or bool(self.menu and self._menu_stack)
+        return (x + 1, y + 1, CHOICE_ARROW_W - 2, h - 2), sub
 
     def pointer(self, mouse):
         """(bank, frame, colour shift, centred) of the mouse pointer (sub_571e)."""
-        if mouse[1] >= VIEW_H or self.choice_box() or self.menu:
+        if self.found_box():
+            return self.cursors, V.TAKE, 0, True      # state 3: the word of [0x28e] = 9 everywhere
+        if mouse[1] >= VIEW_H or self.saves_view or self.choice_box() or self.menu:
             return self.cursors, CURSOR_ARROW, 0, False
         if self.vm.carrying or self.held:
             n = 18 if self.vm.carrying else self.vm.get((0x7E << 8) | self.held)
@@ -1014,11 +1715,17 @@ class Engine(Hooks):
             return self.cursors, verb, 0, True
         t = None if self.messages else self.target_at(*mouse)
         if t is None:
-            return self.cursors, self.verb_mode or 0, NO_TARGET_SHIFT, True
-        verb = self.default_verb(t)
-        if not 0 <= verb <= 10:
-            verb = self.verb_mode or 0
-        return self.cursors, verb, 0, True
+            verb, shift = self.verb_mode or 0, NO_TARGET_SHIFT
+        else:
+            verb, shift = self.default_verb(t), 0
+            if not 0 <= verb <= 10:
+                verb = self.verb_mode or 0
+        if not self.messages and not self.mode and \
+                self.found_items(*(t or (V.ROOM, self.room.number))):
+            # Something here holds items (0x57e1): the word blinks between its own colours and
+            # the dim ones of "nothing here".
+            shift = 0 if int(time.monotonic() * 1000 / BLINK_MS) & 1 else NO_TARGET_SHIFT
+        return self.cursors, verb, shift, True
 
     def cursor_word(self, mouse):
         """The verb's word beside the cursor ('TALK', 'INSPECT')."""
@@ -1032,11 +1739,9 @@ class Engine(Hooks):
 
     def choice_at(self, mx, my):
         box = self.choice_box()
-        if box and box[5] and box[5][0][0] is None and len(box[5]) == 1:
-            return None
         if box:
             for e, t, kids, (x, y, w, h) in box[5]:
-                if x <= mx < x + w and y <= my < y + h:
+                if e is not None and x <= mx < x + w and y <= my < y + h:
                     return e, kids
         return None
 
@@ -1047,14 +1752,15 @@ class Engine(Hooks):
         return self.talk_with or self.vm.talking or None
 
     def _dismiss(self):
-        """Click a message away; a character's line is kept to show (in blue) with the replies."""
-        m = self.messages.pop(0)
-        if getattr(m, "speaker", 0) > 0:
-            self.last_line = m
+        """Click a message away."""
+        self.messages.pop(0)
 
     def status(self, mouse):
         """What a left click would do, like the game's status line: 'Inspect the port.'
         ('Talk to the young woman.' while the replies are shown)."""
+        if self.found_box():
+            hit = self.found_at(*mouse) if mouse else None   # 0x2c0f: "Take the …"
+            return self._take_text(hit[0]) if hit else ""
         if self.choice_box() and self.talking_to() and not self.menu:
             return self.verb_text(V.TALK, V.CHR, self.talking_to())
         if not mouse or self.messages or self.choice_box():
@@ -1066,19 +1772,26 @@ class Engine(Hooks):
 
     # ---- input ----
     def click(self, x, y):
+        self._click_x = x
         if self.skip_effects():
             return True
+        if self.stop_waiting():
+            return True
+        if self.saves_view:
+            return self.saves_click(x, y)
         if self.square:
             return self.square_click(x, y)
         if self.messages:
             self._dismiss()
             self._next_chapter()
             return True
+        if self.found_box():
+            return self.found_click(x, y)
         back = self.choice_back()
-        if back and back[1]:
+        if back:
             r = back[0]
             if r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]:
-                self.back()
+                self.back()               # the arrow: up a level; the square: close (@0x2adb)
                 return True
         up, down = self.choice_arrows()
         for rect, step in ((up, -1), (down, 1)):
@@ -1089,18 +1802,27 @@ class Engine(Hooks):
         if hit:
             self.choose(*hit)
             return True
-        if self.menu:                 # a click outside the engine's menu closes it
-            self.menu = None
+        if self.menu:                 # a click outside the engine's menu closes it, all levels
+            box = self.choice_box()
+            if box and box[4] and box[0] <= x < box[0] + box[2] and \
+                    box[1] - MENU_HEADER_H <= y < box[1] + box[3]:
+                return True           # on its title bar or between rows: nothing
+            self.menu, self._menu_stack = None, []
+            return True
+        if self.choice_box():
+            # While a reply panel is up the main loop sends clicks only to it (@0x0116: with
+            # game_state set, neither the room nor the panel buttons answer).
             return True
         def inside(r):
             return r[0] <= x < r[2] and r[1] <= y < r[3]
         if inside(HOURGLASS):
             self.mode = None
-            self.pass_time()
+            self.pass_time(run=self.run_clock)
             return True
         if inside(SETTINGS_BUTTON):
             self.mode = None
-            self.do(SETTINGS_VERB, V.ROOM, self.room.number)
+            self.choice_scroll = 0
+            self.settings_menu()          # the port's menu (the original: SETTINGS_VERB on the room)
             return True
         if inside(MAP_BUTTON):
             self.mode = None if self.mode == "map" else "map"
@@ -1128,7 +1850,8 @@ class Engine(Hooks):
         if self.square:
             self.square = None
             return True
-        if self.messages or self.menu or self.choice_box() or y >= VIEW_H:
+        if self.saves_view or self.messages or self.menu or self.found or self.choice_box() \
+                or y >= VIEW_H:
             return self.back()
         f = self.cursors[self.square_frame()]
         self.square = (max(0, min(SCREEN_W - f.w, x - f.w // 2)),
@@ -1137,8 +1860,9 @@ class Engine(Hooks):
 
     def button_at(self, x, y):
         """The panel button under the pointer (its outline rectangle), or None."""
-        if self.messages or self.square:
-            return None
+        if self.messages or self.square or self.menu or self.found or self.saves_view or \
+                self.choice_box():
+            return None               # nothing but the panel answers while it is up (recording)
         return next((r for r in BUTTON_OUTLINES if r[0] <= x <= r[2] and r[1] <= y <= r[3]), None)
 
     def square_button_at(self, x, y):
@@ -1172,14 +1896,28 @@ class Engine(Hooks):
 
     def back(self):
         """Esc: dismiss a message, close a menu, put the item in hand away. False if nothing to do."""
+        if self.saves_view:           # the list of saved games: back to the settings menu
+            self.saves_view = None
+            self.settings_menu()
+            return True
         if self.messages:
             self._dismiss()
             return True
+        if self.found:                # right click / Esc closes the box (0x0d26 -> 0x0d35)
+            self.found = None
+            return True
         if self.menu:
-            self.menu = None
+            self.menu = self._menu_stack.pop() if self._menu_stack else None   # up a level
+            self.choice_scroll = 0
             return True
         if self.menu_parent is not None:
             self.menu_parent = None
+            return True
+        if self.vm.choices():
+            # Right click / the square close the replies (@0x0d5a), unless one must be picked
+            # (flag 0x10, sub_26d0): Vovlov waiting for the codename.
+            if not self.vm.must_answer():
+                self.stop_talking()
             return True
         if self.talk_with:
             self.stop_talking()
@@ -1256,7 +1994,7 @@ class Engine(Hooks):
         m = self.map_room()
         if not m:
             return
-        _, plan = render_room(self.map_pack, m)
+        _, plan = render_room(self.map_pack, m, palette=self.pal)
         for z in self.map_pack.zones(m):
             if z.action not in self.visited:
                 continue
@@ -1324,6 +2062,28 @@ def _rect(buf, x1, y1, x2, y2, c):
                 buf[y * SCREEN_W + x] = c
 
 
+def make_backdrop(game, w, h):
+    """What fills the screen around the picture in full screen: TAB.SCR's faces (Lenin, Marx,
+    Engels in muted blue-green, above the panel; every release has it), scaled to cover the
+    screen and darkened. Black if the picture cannot be read."""
+    import pygame
+    surf = pygame.Surface((w, h))
+    surf.fill((0, 0, 0))
+    try:
+        pix, pal = game.load_background("TAB")
+    except Exception:
+        return surf
+    img = pygame.image.frombuffer(bytes(c for p in pix[:SCREEN_W * VIEW_H] for c in pal[p]),
+                                  (SCREEN_W, VIEW_H), "RGB")
+    z = max(w / SCREEN_W, h / VIEW_H)
+    big = pygame.transform.smoothscale(img, (int(SCREEN_W * z + 1), int(VIEW_H * z + 1)))
+    surf.blit(big, ((w - big.get_width()) // 2, (h - big.get_height()) // 2))
+    shade = pygame.Surface((w, h))
+    shade.set_alpha(120)
+    surf.blit(shade, (0, 0))
+    return surf
+
+
 def snapshot(eng, path, mouse=(160, 100)):
     """Save what the window would show now (for tests and scripted play-throughs; no window)."""
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
@@ -1337,9 +2097,63 @@ def snapshot(eng, path, mouse=(160, 100)):
     pygame.image.save(pygame.transform.scale(img, (SCREEN_W * SCALE, SCREEN_H * SCALE)), path)
 
 
-def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()):
-    """Open the game window. With `screenshot`, play `clicks` ((x, y), ("right", x, y), "wait" or
-    "inventory"), render one frame to that PNG and exit (no window)."""
+def play_opening(eng, display, window, present_image):
+    """Cryo's logo, Virgin's, the KGB title and the credits (kgb/title.py) before chapter 1. A
+    click or a key fades the part on screen out quickly and goes on to the next; Esc fades out
+    of all of it. False if the window was closed."""
+    import pygame
+    from .title import Opening, TITLE_TUNE, SKIP_FADE_MS, _dim
+    try:
+        opening = Opening(eng.game, display)
+    except Exception:
+        return True                                   # a file it cannot read: straight to the game
+    clock = pygame.time.Clock()
+    t0 = pygame.time.get_ticks()
+    tune = False
+    fading = None                                     # (picture, fade start, where to go after)
+    while True:
+        now = pygame.time.get_ticks()
+        t = now - t0
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                return False
+            if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN) and fading is None:
+                img = opening.frame(t)
+                if img is None:
+                    return True
+                esc = ev.type == pygame.KEYDOWN and getattr(ev, "key", None) == pygame.K_ESCAPE
+                fading = (img.copy(), now, None if esc else opening.next_section(t))
+        if fading:
+            img, start, to = fading
+            left = 1 - (now - start) / SKIP_FADE_MS
+            if left > 0:
+                present_image(window, _dim(img, left))
+                clock.tick(60)
+                continue
+            fading = None
+            if to is None:
+                return True
+            t0 = now - to
+            t = to
+        if not tune and t >= opening.music_at and eng.jukebox:
+            eng.jukebox.start(TITLE_TUNE)             # sub_1f32: the first tune of the table
+            tune = True
+        img = opening.frame(t)
+        if img is None:
+            return True
+        if eng.jukebox:
+            eng.jukebox.update()
+        present_image(window, img)
+        clock.tick(60)
+
+
+def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=(), music=True,
+        fullscreen=None, title=True):
+    """Open the game as the settings say (settings menu > Graphics: full screen with the picture
+    centred on a backdrop, or a window; the picture's size; the background);
+    `fullscreen` overrides the first for this run. With `screenshot`, play `clicks` ((x, y),
+    ("right", x, y), "wait" or "inventory"), render one frame to that PNG and exit (no window).
+    `music`: play the AdLib tunes (kgb/music.py)."""
     if screenshot:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -1353,9 +2167,63 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
     pygame.init()
     display = Display(eng.game, animate=not screenshot)
 
+    view = [SCALE, 0, 0]          # whole-number zoom, then the picture's top-left in the window
+    backdrop = [None]
+
+    def fit(window):
+        """The picture at the chosen size, centred (smaller only if the screen cannot hold it);
+        full screen fills the rest with the backdrop."""
+        w, h = window.get_size()
+        k = max(1, min(eng.options["scale"], w // SCREEN_W, h // SCREEN_H))
+        view[:] = [k, (w - SCREEN_W * k) // 2, (h - SCREEN_H * k) // 2]
+        backdrop[0] = None
+        if (view[1] or view[2]) and eng.options["background"] == "textured":
+            backdrop[0] = make_backdrop(eng.game, w, h)
+
+    def open_window():
+        if eng.options["fullscreen"]:
+            win = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)   # the desktop's resolution
+        else:
+            k = eng.options["scale"]
+            win = pygame.display.set_mode((SCREEN_W * k, SCREEN_H * k))
+        fit(win)
+        return win
+
+    fade = [None]                 # (start ms, True: in from black / False: out to black)
+
     def present(window, mouse):
         now = None if screenshot else pygame.time.get_ticks()
-        window.blit(pygame.transform.scale(display.compose(eng, mouse, now), window.get_size()), (0, 0))
+        k, ox, oy = view
+        # Enhanced, k >= 2: some text and the pointer are drawn after scaling (Display.draw_hires)
+        display.hires_k = k if eng.options["graphics"] == "enhanced" and not screenshot else 0
+        img = display.compose(eng, mouse, now)
+        level = 1.0
+        if fade[0] and now is not None:
+            start, into = fade[0]
+            f = min(1.0, (now - start) / GAME_FADE_MS)
+            if f >= 1 and into:
+                fade[0] = None
+            else:
+                from .title import _dim
+                level = f if into else 1 - f
+                img = _dim(img, level)
+        present_image(window, img, lambda w: display.draw_hires(w, k, ox, oy, level)
+                      if display.hires_k >= 2 else None)
+
+    def present_image(window, img, after=None):
+        """A 320 x 200 picture (the game's frame, or the opening's), at the chosen size,
+        centred on the background the settings choose (textured or black)."""
+        k, ox, oy = view
+        if ox or oy:
+            if backdrop[0] is not None:
+                window.blit(backdrop[0], (0, 0))
+            else:
+                window.fill((0, 0, 0))
+        size = (SCREEN_W * k, SCREEN_H * k)
+        img = pygame.transform.scale(img, size)
+        window.blit(img, (ox, oy))
+        if after:
+            after(window)
         pygame.display.flip()
 
     if screenshot:
@@ -1379,8 +2247,29 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         pygame.quit()
         return 0
 
-    window = pygame.display.set_mode((SCREEN_W * SCALE, SCREEN_H * SCALE))
+    if fullscreen is not None:
+        eng.options["fullscreen"] = bool(fullscreen)   # for this run only (not saved)
+    try:
+        eng.screen_size = tuple(pygame.display.get_desktop_sizes()[0])
+    except Exception:
+        pass
+    eng.options["scale"] = min(eng.options["scale"], eng.max_scale_for(eng.options["fullscreen"]))
+    window = open_window()
     pygame.mouse.set_visible(False)
+    eng.run_clock = True                              # waits run on the clock (Engine.tick)
+    if music:
+        from .music import Music
+        eng.jukebox = Music(eng.game, eng.options["music"])
+    if title and eng.chapter == 1 and room is None:
+        if not play_opening(eng, display, window, present_image):
+            if eng.jukebox:
+                eng.jukebox.close()
+            pygame.quit()
+            return 0
+        fade[0] = (pygame.time.get_ticks(), True)    # the game comes up out of black
+    if eng.jukebox:
+        eng.jukebox.start("KURSK" if eng.chapter == 1 else None)   # with the game (@0x14a2)
+        eng._music_flag()
     clock = pygame.time.Clock()
     mouse = (160, 100)
     running = True
@@ -1389,19 +2278,31 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             if ev.type == pygame.QUIT:
                 running = False
             elif ev.type == pygame.MOUSEMOTION:
-                mouse = (ev.pos[0] // SCALE, ev.pos[1] // SCALE)
+                k, ox, oy = view
+                mouse = (min(SCREEN_W - 1, max(0, (ev.pos[0] - ox) // k)),
+                         min(SCREEN_H - 1, max(0, (ev.pos[1] - oy) // k)))
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
                 eng.click(*mouse)
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 3:
                 eng.right_click(*mouse)
+            elif ev.type == pygame.MOUSEWHEEL:
+                eng.scroll(-ev.y)                     # wheel down scrolls a menu down
             elif ev.type == pygame.KEYDOWN:
                 if ev.key == pygame.K_ESCAPE:
-                    if not eng.back():
-                        running = False
+                    now = pygame.time.get_ticks()
+                    if eng.quit_prompt and now < eng.quit_prompt:
+                        eng.finished = True           # Esc again: quit
+                    elif not eng.back():
+                        eng.quit_prompt = now + QUIT_PROMPT_MS   # "Press Esc again to quit."
+                    else:
+                        eng.quit_prompt = 0
                 elif ev.key in (pygame.K_SPACE, pygame.K_RETURN):
                     eng.back()
                 elif ev.key == pygame.K_w:
-                    eng.pass_time()
+                    if not eng.stop_waiting():
+                        eng.pass_time(run=True)
+                elif ev.key == pygame.K_h and not eng.messages:
+                    eng.hint()
                 elif ev.key in (pygame.K_i, pygame.K_TAB):
                     if eng.menu:
                         eng.menu = None
@@ -1416,8 +2317,27 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                 elif pygame.K_1 <= ev.key <= pygame.K_9 and \
                         ev.key - pygame.K_0 in eng.game.chapter_numbers():
                     eng.load_chapter(ev.key - pygame.K_0)
+        if eng.finished:                              # Quit, from the menu or the script (255)
+            running = False
+            fade[0] = (pygame.time.get_ticks(), False)
+            end = fade[0][0] + GAME_FADE_MS
+            while pygame.time.get_ticks() < end:      # out to black
+                pygame.event.pump()
+                present(window, mouse)
+                clock.tick(60)
+            break
+        if eng.options_changed:                       # settings > Graphics
+            eng.options_changed = False
+            window = open_window()
         pygame.display.set_caption(eng.caption(mouse))
+        if eng.jukebox:
+            eng.jukebox.update()
+        eng.tick(clock.get_time())                    # a wait running on the clock
         present(window, mouse)
         clock.tick(60)
+    if eng.jukebox:
+        eng.jukebox.close()
     pygame.quit()
+    if eng.restart_with:                              # settings > Game files: the other copy
+        return run(eng.restart_with, music=music, fullscreen=fullscreen, title=False)
     return 0
