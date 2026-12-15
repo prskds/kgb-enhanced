@@ -1106,8 +1106,8 @@ class Machine:
             if t not in (0x10, 0x39) and container:
                 return PUT_IN
             return PUT_ON
-        if kind == CHR:
-            return TALK
+        if kind == CHR:                               # the port's own: a body is searched, not
+            return INSPECT if self.can_carry(target) else TALK   # talked to (@0x2c9b: Talk)
         if kind != LINK:
             return INSPECT
         t = self.field(4, target, LINK_TYPE)

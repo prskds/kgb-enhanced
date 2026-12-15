@@ -9,9 +9,12 @@ it. `py -3 -m kgb warnings` lists them. An entry says:
     when     ("enter", room): on arriving in the room
              ("leave", room): on trying to go through a door out of the room; the player
              stops (the move does not happen), and the next try goes through
-    unless   names of conditions (CONDITIONS below) that make it unnecessary: while one
-             holds, nothing is said and the warning stays unused
-    needs    (kind, number, name) the warning relies on, "room" or "item": it is left out of a
+             ("leave", room, link): the same, through that door only
+    first    True: on arriving only if the player has not been in the room before
+    only     names of conditions (CONDITIONS below) that must all hold for it to be given
+    unless   names of conditions that make it unnecessary: while one holds, nothing is said
+             and the warning stays unused
+    needs    (kind, number, name) the warning relies on, "room", "item", "link" or "chr": it is left out of a
              copy where that number has another name
     text     what is shown, as narration
     note     why it is there (for the list)
@@ -24,23 +27,44 @@ from . import vm as V
 FORGOT = "You stop, suddenly feeling as though you forgot something."
 
 WARNINGS = [
-    dict(id="golitsin-watched", chapter=1, when=("enter", 49),
+    dict(id="golitsin-watched", chapter=1, when=("enter", 49), first=True,
          needs=[("room", 49, "Golitsin's office")],
          text="You feel distinctly as if someone is watching you.",
          note="Golitsin's window shows someone staring out, but few players look at it."),
-    dict(id="golitsin-matches", chapter=1, when=("leave", 49), unless=["has-matches"],
-         needs=[("room", 49, "Golitsin's office"), ("item", 28, "the matches")],
+    dict(id="golitsin-matches", chapter=1, when=("leave", 48, 137),
+         only=["office-seen", "sister-gone"], unless=["has-matches"],
+         needs=[("room", 48, "17 red october street"), ("room", 49, "Golitsin's office"),
+                ("item", 28, "the matches"), ("link", 137, "the exit"), ("chr", 1, "woman")],
          text=FORGOT,
-         note="Leaving Golitsin's office without the matches makes the game unwinnable later."),
-    dict(id="vanya-dollars", chapter=1, when=("leave", 37), unless=["has-bedroom-dollars"],
-         needs=[("room", 37, "living room"), ("room", 41, "bedroom")],
+         note="Leaving 17 Red October Street without the matches, once Golitsin's sister has "
+              "come and gone (earlier, it would seem to be about her): the game cannot be "
+              "won later."),
+    dict(id="vanya-dollars", chapter=1, when=("leave", 37, 76), unless=["has-bedroom-dollars"],
+         needs=[("room", 37, "living room"), ("room", 41, "bedroom"), ("link", 76, "the front door")],
          text=FORGOT,
-         note="Leaving Uncle Vanya's apartment without the 60 dollars in your bedroom."),
+         note="Leaving Uncle Vanya's apartment by the front door without the 60 dollars in "
+              "your bedroom."),
+    dict(id="kursk-cocaine-club", chapter=1, when=("leave", 24, 58), only=["cocaine-unflushed"],
+         needs=[("room", 24, "landing"), ("room", 29, "living room"), ("item", 6, "the small clear plastic bag"),
+                ("link", 58, "the door 8")],
+         text="You hear a suspicious noise from the Enthusiastic Progress Club.",
+         note="Going into apartment 8 while the cocaine from the club toilet is still around "
+              "(carried, lying somewhere, left in the trash can, or found by the gang): once "
+              "Verto has it, calling Rita later is fatal."),
+    dict(id="kursk-cocaine-toilet", chapter=1, when=("leave", 33, 62), only=["cocaine-found"],
+         needs=[("room", 33, "toilet"), ("item", 6, "the small clear plastic bag"),
+                ("link", 62, "the door")],
+         text="It would be irresponsible to leave drugs where anyone can find them!",
+         note="Leaving the club toilet with the cocaine taken from the trash can but not "
+              "flushed away."),
 ]
 
 PASSAGES = (0x10, 0x3C)                 # link types one walks out through: doors and stairs
                                         # (not 0x39: Golitsin's window is one)
 MATCHES = 28
+GOLITSIN_OFFICE = 49
+SISTER = 1                              # Golitsin's sister
+COCAINE, VERTO, TRASHCAN, TOILET = 6, 58, 65, 33
 BEDROOM, BEDROOM_DOLLARS = 41, 104      # the bedroom, and its container holding the 60 dollars
 FOUND_MONEY = 3                         # the item that is money found, before it is taken
 
@@ -58,17 +82,53 @@ def _has_bedroom_dollars(vm):
     return not (left and vm.field(3, FOUND_MONEY, V.ITEM_ROOM) == BEDROOM)
 
 
-CONDITIONS = {"has-matches": _has_matches, "has-bedroom-dollars": _has_bedroom_dollars}
+def _office_seen(vm):
+    """The player has been in Golitsin's office (room bit 0, set when a room is loaded)."""
+    return bool(vm.field(2, GOLITSIN_OFFICE, 0) & 0x80)
+
+
+def _sister_gone(vm):
+    """Golitsin's sister has come (her bit 2, set as she arrives: @0x3861) and gone (her room
+    0, as she leaves with her goodbye: @0x5504)."""
+    return bool(vm.field(1, SISTER, 0) & 0x20) and not vm.field(1, SISTER, V.CHR_ROOM)
+
+
+def _cocaine_unflushed(vm):
+    """The cocaine (item 6) is still in the world: carried, lying in a room (the trash can
+    included), or taken by the gang (owner Verto: the twin found it, or it was recovered from
+    you). Flushing the toilet takes it out of the game (room 0, nobody's); before the punk's
+    visit it is nowhere either, and there is nothing to warn about."""
+    owner = vm.field(3, COCAINE, V.ITEM_OWNER)
+    return owner in (V.CARRIED, VERTO) or (not owner and vm.field(3, COCAINE, V.ITEM_ROOM) != 0)
+
+
+def _cocaine_found(vm):
+    """The player has the cocaine, or has taken it out of the trash can and left it in the
+    toilet (dropped, or put in the bowl without flushing)."""
+    owner = vm.field(3, COCAINE, V.ITEM_OWNER)
+    if owner == V.CARRIED:
+        return True
+    return (not owner and vm.field(3, COCAINE, V.ITEM_ROOM) == TOILET
+            and vm.field(3, COCAINE, V.ITEM_LINK) != TRASHCAN)
+
+
+CONDITIONS = {"has-matches": _has_matches, "has-bedroom-dollars": _has_bedroom_dollars,
+              "office-seen": _office_seen, "sister-gone": _sister_gone,
+              "cocaine-unflushed": _cocaine_unflushed,
+              "cocaine-found": _cocaine_found}
 
 
 def describe(w):
     """One warning, as `py -3 -m kgb warnings` lists it."""
-    kind, room = w["when"]
-    where = "on entering" if kind == "enter" else "on leaving"
+    kind, room = w["when"][:2]
+    where = ("on first entering" if w.get("first") else "on entering") if kind == "enter" \
+        else "on leaving"
     name = next((n for k, r, n in w.get("needs", []) if k == "room" and r == room), "")
+    door = (" by link %d" % w["when"][2]) if len(w["when"]) > 2 else ""
+    only = (", only if " + ", ".join(w["only"])) if w.get("only") else ""
     unless = (", unless " + ", ".join(w["unless"])) if w.get("unless") else ""
-    return "%s  (chapter %d, %s room %d%s%s)\n    \"%s\"\n    %s" % (
-        w["id"], w["chapter"], where, room, " " + name if name else "", unless,
+    return "%s  (chapter %d, %s room %d%s%s%s%s)\n    \"%s\"\n    %s" % (
+        w["id"], w["chapter"], where, room, " " + name if name else "", door, only, unless,
         w["text"], w.get("note", ""))
 
 
@@ -79,30 +139,48 @@ class Warnings:
         self.eng = eng
         self.given = set()
         self.active = []
+        self._here = None          # the room arrived in, and whether it was a first visit
+        self._first = False
 
     def start_chapter(self, chapter, given=()):
         self.given = set(given)
+        self._here = None
         self.active = [w for w in WARNINGS if w["chapter"] == chapter and self.fits(w)]
 
     def fits(self, w):
-        """The rooms and items this warning relies on have the names it expects here."""
+        """The rooms, items, links and characters this warning relies on have the names it
+        expects here."""
         for kind, n, name in w.get("needs", []):
             try:
-                have = self.eng.room_name(n) if kind == "room" else self.eng.name(V.ITEM, n)
+                if kind == "room":
+                    have = self.eng.room_name(n)
+                elif kind == "chr":
+                    have = self.eng.name(V.CHR, n, article=False)
+                else:
+                    have = self.eng.name(V.ITEM if kind == "item" else V.LINK, n)
             except Exception:
                 return False
             if have != name:
                 return False
-        return all(c in CONDITIONS for c in w.get("unless", []))
+        return all(c in CONDITIONS for c in w.get("unless", []) + w.get("only", []))
 
     def _due(self, w):
-        return w["id"] not in self.given and not any(CONDITIONS[c](self.eng.vm) for c in w.get("unless", []))
+        vm = self.eng.vm
+        return w["id"] not in self.given and all(CONDITIONS[c](vm) for c in w.get("only", [])) \
+            and not any(CONDITIONS[c](vm) for c in w.get("unless", []))
+
+    def arrived(self, room, seen):
+        """Called whenever the game settles (menus open or not): notes a change of room, and
+        whether it was the first time there (`seen`: the rooms visited before)."""
+        if room != self._here:
+            self._here, self._first = room, room not in seen
 
     def entering(self, room):
         """Texts for arriving in `room`."""
         out = []
         for w in self.active:
-            if w["when"] == ("enter", room) and self._due(w):
+            if w["when"] == ("enter", room) and self._due(w) \
+                    and (not w.get("first") or (self._here == room and self._first)):
                 self.given.add(w["id"])
                 out.append(w["text"])
         return out
@@ -113,8 +191,11 @@ class Warnings:
         if room not in (a, b) or (b if a == room else a) in (0, room) \
                 or self.eng.vm.field(4, link, V.LINK_TYPE) not in PASSAGES:
             return None                                   # not a way out of this room
+        if self.eng.vm.field(4, link, 0) & 0x04:
+            return None                                   # locked: the player goes nowhere
         for w in self.active:
-            if w["when"] == ("leave", room) and self._due(w):
+            when = w["when"]
+            if when[:2] == ("leave", room) and (len(when) < 3 or when[2] == link) and self._due(w):
                 self.given.add(w["id"])
                 return w["text"]
         return None

@@ -24,6 +24,10 @@ saves/
 # Notes collected from third-party walkthroughs (kept locally only)
 docs/WALKTHROUGH.md
 
+# The remaster's patches (made from the redraws, kgb/remaster.py): kept locally while they are
+# tested and adjusted; without them the game simply shows the original pictures
+remaster/
+
 # Working files: tools, models, experiments (never committed)
 scratch/
 

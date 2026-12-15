@@ -66,8 +66,13 @@ py -3 -m kgb play --window          # in a window instead of full screen (this r
 py -3 -m kgb play --no-title        # skip the logo, the KGB title and the credits
 ```
 
+The very first start asks two things before anything plays: the graphics (Enhanced or Classic) and
+the music (Enhanced, Original or MIDI), each tune playing as you pick it; both can be changed later in
+the settings.
+
 A new game opens as the original does: Cryo's animated logo (LOGO.HNM, which the original's `logo`
-program played first), the Virgin logo, the 1992 KGB title (KGB.SEK) to BUROKRAT, and the credits. A
+program played first), the Virgin logo, the 1992 KGB title (KGB.SEK) to BUROKRAT, and the credits. The
+credits then start over and keep going, with the music, until you click or press a key. A
 click or a key fades quickly to the next part (the title and its credits are one part); Esc fades out and skips the rest. The game then fades in, full
 screen, the picture 960x600 and centred on a dimmed backdrop of the game's own faces (or black: settings >
 Graphics > Background). Esc when nothing is open asks you to press Esc again to quit.
@@ -90,9 +95,21 @@ covered step by step, chapters 2 to 4 at their main turning points.
 
 **Warnings** are the port's own one-time nudges, so that missing something easy to overlook does not leave
 you in a game that can no longer be won: for example "You stop, suddenly feeling as though you forgot
-something." when you leave Golitsin's office without the matches (you stop; the next try goes through).
+something." when you leave Golitsin's building without the matches, after his sister's visit (you stop;
+the next try goes through).
 They are listed by `py -3 -m kgb warnings` and kept in one table in `kgb/warnings.py`, where each is an
 entry to add or remove. Saved games remember which were given.
+
+**Redrawn pictures** (Enhanced graphics, 640x400 and up; settings > Graphics > Redrawn pictures):
+the rooms, the portraits (every talking frame) and the full-screen pictures are shown redrawn at four
+times the detail, sharper and cleaner. This is still being tested and adjusted: the patches are not in
+the repo yet, and without them the option is not offered (Enhanced graphics then means sharper text).
+The repo will never hold pictures for this, only patches in `remaster/`: each is the difference between
+a redrawn picture and the original enlarged, filed under a fingerprint of the original, so it is useless
+without your own game copy. The game adds the two at startup; characters, text and menus are drawn over
+them as before. Making patches needs the upscaling
+tools (not shipped): `py -3 -m kgb remaster export DIR` writes every picture as the game draws it,
+and `py -3 -m kgb remaster make SRC UP` turns the redrawn versions into patches.
 
 **Rewind** (the button under the clock, or Backspace) looks back over the chapter, as in the original:
 the button splits into back and forward halves (also the arrow keys or the mouse wheel) that step through
@@ -128,7 +145,7 @@ colon blinks. In the inventory, take an item in hand and use it on Rukov, or go 
 to the room and use it on someone; click the inventory again to put it away.
 
 Keys: I or Tab opens the inventory, W waits, Esc goes back (twice to quit), F1 outlines the clickable zones,
-PgUp/PgDn step through rooms and 1-4 switch chapter (debugging aids).
+PgUp/PgDn step through rooms and C held with 1-4 starts that chapter from its beginning (debugging aids).
 
 ## Tools
 

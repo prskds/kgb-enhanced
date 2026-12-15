@@ -333,6 +333,108 @@ class Conversations(unittest.TestCase):
         self.assertIsNone(eng.talk_with)
         self.assertEqual(eng.vm.choices(), [])
 
+    def test_click_outside_the_replies_ends_the_talk(self):
+        """The port's own: a click outside the reply panel closes it, as the square does."""
+        from kgb import vm as V
+        eng = self.engine()
+        eng.do(V.TALK, V.CHR, 31)
+        self.assertTrue(eng.vm.choices())
+        eng.click(5, 5)                                        # outside: the talk is over
+        self.assertEqual(eng.vm.choices(), [])
+        self.assertIsNone(eng.talk_with)
+        eng.vm.must_answer = lambda: True                      # a reply must be picked: it stays
+        eng.do(V.TALK, V.CHR, 31)
+        eng.click(5, 5)
+        self.assertTrue(eng.vm.choices())
+
+    def test_drop_anywhere_on_the_floor(self):
+        """The landing's own floor zone is 12x9 pixels: the port drops a held item on any spot
+        that is no zone, where the room has a floor zone."""
+        from kgb import vm as V
+        eng = self.engine(1, 24)
+        r = eng.vm.record(3, 36)                               # the clipboard
+        eng.vm.data[r + V.ITEM_OWNER], eng.vm.data[r + V.ITEM_ROOM] = V.CARRIED, 0
+        self.assertIsNone(eng.target_at(125, 140))             # nothing there with empty hands
+        eng.hold(36)
+        self.assertEqual(eng.target_at(125, 140), (V.ROOM, 24))
+        eng.click(125, 140)
+        self.assertEqual((eng.vm.field(3, 36, V.ITEM_OWNER), eng.vm.field(3, 36, V.ITEM_ROOM)), (0, 24))
+
+    def test_a_body_is_searched_not_talked_to(self):
+        from kgb import vm as V
+        eng = self.engine(1, 9)
+        eng.vm.data[eng.vm.record(1, 12) + V.CHR_ROOM] = 9
+        self.assertEqual(eng.default_verb((V.CHR, 12)), V.TALK)   # Lyonka standing
+        eng.vm.set(0x2A00 | 12, 2)                             # knocked down (choice 222)
+        self.assertEqual(eng.default_verb((V.CHR, 12)), V.INSPECT)
+
+    def test_a_passerby_who_sees_the_body_calls_the_militia(self):
+        """The port's own: Lyonka's body dragged into a street where a passer-by stands. They
+        run off, and the script's own sirens (event 46) come a minute later."""
+        from kgb import vm as V
+        eng = self.engine(1, 9)
+        vm = eng.vm
+        vm._random = lambda n: n                               # no passer-by of the script's own
+        vm.data[vm.record(1, 12) + V.CHR_ROOM] = 9
+        eng._settle()
+        self.assertEqual(eng.messages, [])                     # Lyonka standing, nobody about
+        vm.set(0x2A00 | 12, 2)                                 # knocked down
+        eng._settle()
+        self.assertEqual(eng.messages, [])                     # still nobody to see him
+        vm.data[vm.record(1, 24) + V.CHR_ROOM] = 9             # a passer-by
+        eng._settle()
+        self.assertEqual(eng.messages[-1], "The woman stares at the body, then backs away and "
+                                           "runs off, shouting for the militia.")
+        self.assertEqual(vm.field(1, 24, V.CHR_ROOM), 0)
+        self.assertTrue(vm.cur_byte(4) & 0x02)                 # cur.bit[0x4].6: body noticed
+        self.assertIn(46, [e[3] for e in vm.scheduled()])
+        for ev in [e[3] for e in vm.scheduled() if e[3] != 46]:
+            vm.schedule(0, 0, 0, ev)                           # the chapter's opening: away
+        eng.messages.clear()
+        eng.pass_time()
+        self.assertIn("You hear the wail of approaching militia sirens!", eng.messages)
+
+    def test_striking_a_match_shows_the_room(self):
+        """Matches on the box of matches in the inventory: the room comes back, lit by the
+        flame, while "And there was light!" is shown."""
+        from kgb import vm as V
+        eng = self.engine(1, 34)
+        eng.vm.data[eng.vm.record(2, 34)] |= 0x20              # the light is off
+        for i in (28, 52):
+            r = eng.vm.record(3, i)
+            eng.vm.data[r + V.ITEM_OWNER], eng.vm.data[r + V.ITEM_ROOM] = V.CARRIED, 0
+        eng.mode = "inventory"
+        self.assertIsNone(eng.match_light())
+        eng.hold(28)
+        eng.do(V.USE_ON, V.ITEM, 52)
+        self.assertIn("And there was light!", eng.messages)
+        self.assertIsNone(eng.mode)
+        self.assertEqual(eng.darkness(34), 2)
+        self.assertIsNotNone(eng.match_light())
+
+    def test_speech_stays_inside_its_band(self):
+        """A speaker right of the middle but not at the edge (the twins at the landing doors):
+        the text is wrapped to the band and kept inside it."""
+        import pygame
+        from kgb import vm as V
+        from kgb import display as D
+        pygame.init()
+        eng = self.engine(1, 24)
+        eng.vm.data[eng.vm.record(1, 55) + V.CHR_ROOM] = 24
+        eng._observe()
+        eng._piece("Are you trying to be funny? I put your money in there myself, and nobody "
+                   "else has been near it all evening.", False, 55)
+        d = D.Display(CSP)
+        boxes, texts = [], []
+        d._shade = lambda surf, rect: boxes.append(rect)
+        d._lines = lambda surf, lines, cx, y, colour: texts.append((lines, cx))
+        d.message(pygame.Surface((320, 200)), eng, eng.messages[-1])
+        (x, y, w, h), (lines, cx) = boxes[0], texts[0]
+        for line in lines:
+            half = d.big.width(line) // 2
+            self.assertGreaterEqual(cx - half, x)
+            self.assertLessEqual(cx + half, x + w)
+
     def test_narration_pages_and_portraits(self):
         """Phrase bit 12 = narration; '^' starts a new box; Vovlov speaks with his portrait."""
         from kgb.engine import Engine
@@ -356,40 +458,86 @@ class Conversations(unittest.TestCase):
         eng._travel = [room]
         eng._settle()
 
+    def test_someone_changing_dissolves(self):
+        """Golitsin's sister sitting down (@0x54a8: her sprite becomes 672) in front of the
+        player: the standing picture dissolves into the sitting one."""
+        import struct
+        from kgb.engine import DISSOLVE_MS
+        from kgb.vm import CHR_ROOM, CHR_SPRITE
+        eng = self.engine()
+        vm = eng.vm
+        vm.data[vm.record(1, 1) + CHR_ROOM] = 49
+        self._arrive(eng, 49)
+        before = vm.characters_in(49)[1]
+        struct.pack_into("<H", vm.data, vm.record(1, 1) + CHR_SPRITE, 672)
+        eng._observe()
+        swaps = [e for e in eng._effects if e.kind == "swap"]
+        self.assertEqual(len(swaps), 1)
+        e = swaps[0]
+        self.assertEqual((e.who, e.scene[1][1], e.to[1][1]), (1, before, 672))
+        self.assertEqual(e.duration, DISSOLVE_MS)
+        eng._effects.clear()
+        eng._observe()                                           # no change: nothing more
+        self.assertEqual(eng._effects, [])
+
     def test_warnings_in_golitsins_office(self):
-        """Arriving: someone is watching (once). Leaving without the matches: you stop, once."""
-        from kgb import vm as V
+        """Arriving the first time: someone is watching. Leaving 17 Red October Street (not
+        the office door) without the matches, once Golitsin's sister has come and gone: you
+        stop, once. Before her visit, nothing (it would seem to be about her)."""
         eng = self.engine()
         self._arrive(eng, 49)
         self.assertIn("You feel distinctly as if someone is watching you.", eng.messages)
         self._arrive(eng, 49)
         self.assertNotIn("You feel distinctly as if someone is watching you.", eng.messages)
         eng.messages.clear()
-        eng.go_through(136)                                      # out to the street
-        self.assertEqual(eng.messages, ["You stop, suddenly feeling as though you forgot something."])
-        self.assertEqual(eng.vm.room, 49)                        # still in the office
-        eng.messages.clear()
-        eng.go_through(136)                                      # the second time you go
+        eng.go_through(136)                                      # the office door: no warning
         self.assertNotIn("You stop, suddenly feeling as though you forgot something.", eng.messages)
         self.assertEqual(eng.vm.room, 48)
+        self.assertIsNone(eng.warnings.leaving(48, 137))         # the sister is still to come
+        vm = eng.vm
+        vm.data[vm.record(1, 1)] |= 0x20                          # she came (@0x3861)
+        vm.data[vm.record(1, 1) + 4] = 48
+        self.assertIsNone(eng.warnings.leaving(48, 137))         # and is still here
+        vm.data[vm.record(1, 1) + 4] = 0                          # gone (@0x5504)
+        eng.messages.clear()
+        eng.go_through(137)                                      # out of the whole place
+        self.assertEqual(eng.messages, ["You stop, suddenly feeling as though you forgot something."])
+        self.assertEqual(eng.vm.room, 48)                        # still there
         saved = eng._state()
         self.assertEqual(saved["warned"], ["golitsin-matches", "golitsin-watched"])
         eng._restore(saved)
         self.assertEqual(eng.warnings.given, {"golitsin-matches", "golitsin-watched"})
+
+    def test_watched_only_on_the_first_visit(self):
+        """A game where the office was seen before the warning existed (an older save): no
+        warning on going back in."""
+        eng = self.engine()
+        eng.visited.add(49)
+        self._arrive(eng, 49)
+        self.assertNotIn("You feel distinctly as if someone is watching you.", eng.messages)
 
     def test_no_warning_with_the_matches(self):
         from kgb import vm as V
         eng = self.engine()
         self._arrive(eng, 49)
         eng.vm.data[eng.vm.record(3, 28) + V.ITEM_OWNER] = V.CARRIED
-        eng.messages.clear()
         eng.go_through(136)
-        self.assertEqual(eng.vm.room, 48)
+        eng.messages.clear()
+        eng.go_through(137)
         self.assertNotIn("golitsin-matches", eng.warnings.given)
+
+    def test_no_matches_warning_before_the_office(self):
+        eng = self.engine()
+        self._arrive(eng, 48)
+        self.assertFalse(eng.warnings._due(next(w for w in eng.warnings.active
+                                                if w["id"] == "golitsin-matches")))
 
     def test_warning_leaving_vanyas_without_the_dollars(self):
         import struct
         eng = self.engine()
+        self._arrive(eng, 37)
+        eng.go_through(72)                                       # the kitchen: no warning
+        self.assertNotIn("vanya-dollars", eng.warnings.given)
         self._arrive(eng, 37)
         eng.go_through(76)                                       # the front door
         self.assertEqual(eng.messages[-1], "You stop, suddenly feeling as though you forgot something.")
@@ -399,6 +547,37 @@ class Conversations(unittest.TestCase):
         struct.pack_into("<H", eng2.vm.data, eng2.vm.record(4, 104) + 14, 0)
         eng2.go_through(76)
         self.assertNotIn("vanya-dollars", eng2.warnings.given)
+
+    def _cocaine(self, eng, room=0, link=0, owner=0):
+        from kgb import vm as V
+        r = eng.vm.record(3, 6)
+        eng.vm.data[r + V.ITEM_ROOM], eng.vm.data[r + V.ITEM_LINK] = room, link
+        eng.vm.data[r + V.ITEM_OWNER] = owner
+
+    def test_cocaine_warnings(self):
+        from kgb import vm as V
+        from kgb.warnings import CONDITIONS
+        eng = self.engine()
+        unflushed, found = CONDITIONS["cocaine-unflushed"], CONDITIONS["cocaine-found"]
+        self.assertFalse(unflushed(eng.vm) or found(eng.vm))     # not there yet
+        self._cocaine(eng, 33, 65)                               # in the trash can
+        self.assertTrue(unflushed(eng.vm))
+        self.assertFalse(found(eng.vm))
+        self._cocaine(eng, owner=V.CARRIED)                      # taken
+        self.assertTrue(unflushed(eng.vm) and found(eng.vm))
+        self._cocaine(eng, 33, 63)                               # in the bowl, not flushed
+        self.assertTrue(found(eng.vm))
+        self._cocaine(eng, owner=58)                             # the gang has it
+        self.assertTrue(unflushed(eng.vm))
+        self.assertFalse(found(eng.vm))
+        self._cocaine(eng)                                       # flushed away
+        self.assertFalse(unflushed(eng.vm) or found(eng.vm))
+        self._cocaine(eng, owner=V.CARRIED)
+        self._arrive(eng, 33)
+        eng.go_through(62)
+        self.assertEqual(eng.messages[-1],
+                         "It would be irresponsible to leave drugs where anyone can find them!")
+        self.assertEqual(eng.vm.room, 33)
 
     def test_warnings_list(self):
         from kgb.warnings import WARNINGS, describe
@@ -410,13 +589,12 @@ class Conversations(unittest.TestCase):
                          {w["id"] for w in WARNINGS if w["chapter"] == 1})   # all fit this copy
 
     def _played_to_the_street(self):
-        """Into Golitsin's office, stopped once at the door (the warning), then out to the street."""
+        """Into Golitsin's office (the warning on arriving), then out to the street."""
         eng = self.engine()
         self._arrive(eng, 49)
-        for _ in range(2):
-            eng.messages.clear()
-            eng.tail_effects.clear()
-            eng.go_through(136)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng.go_through(136)
         eng.messages.clear()
         eng.tail_effects.clear()
         return eng
@@ -429,7 +607,6 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.vm.room, 48)
         lines = [m.line for m in eng.journal if m.line]
         self.assertIn("You feel distinctly as if someone is watching you.", lines)
-        self.assertIn("You stop, suddenly feeling as though you forgot something.", lines)
         eng.click(REWIND_BUTTON[0] + 5, REWIND_BUTTON[1] + 5)
         last = len(eng.journal) - 1
         self.assertEqual(eng.rewind, last)
@@ -440,7 +617,7 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.view_scene()[0], 49)                # the office, as it was then
         eng.click(REWIND_BACK[0] + 2, REWIND_BACK[1] + 2)
         self.assertEqual(str(eng.rewind_line()),                 # the line said before that
-                         "You stop, suddenly feeling as though you forgot something.")
+                         "You feel distinctly as if someone is watching you.")
         eng.click(REWIND_FORWARD[0] + 2, REWIND_FORWARD[1] + 2)
         self.assertEqual(eng.rewind, last - 1)
         eng.scroll(1)                                            # the wheel steps too
@@ -471,7 +648,7 @@ class Conversations(unittest.TestCase):
         self.assertIsNone(eng.rewind)
         self.assertEqual((eng.vm.room, eng.room.number), (49, 49))   # back in the office
         self.assertEqual(len(eng.journal), at + 1)
-        self.assertIn("golitsin-matches", eng.warnings.given)    # as it was then: already warned
+        self.assertIn("golitsin-watched", eng.warnings.given)    # as it was then: already warned
         eng.messages.clear()
         eng.tail_effects.clear()
         eng.go_through(136)                                      # and play goes on from there
@@ -492,6 +669,17 @@ class Conversations(unittest.TestCase):
                          [m.line for m in eng.journal if m.line])
         self.assertTrue(other.journal[-1].resumable)             # the game as loaded
         self.assertFalse(any(m.resumable for m in other.journal.moments[:-1]))
+
+    def test_chapter_cheat_needs_c_held(self):
+        import pygame
+        from kgb.engine import chapter_cheat
+        chapters = CSP.chapter_numbers()
+        self.assertEqual(chapter_cheat(pygame.K_3, True, chapters), 3)
+        self.assertEqual(chapter_cheat(pygame.K_KP4, True, chapters), 4)
+        self.assertIsNone(chapter_cheat(pygame.K_3, False, chapters))   # a plain 3: nothing
+        self.assertIsNone(chapter_cheat(pygame.K_5, True, chapters))    # no chapter 5
+        self.assertIsNone(chapter_cheat(pygame.K_4, True, GAME.chapter_numbers()))  # beta: 1-3
+        self.assertIsNone(chapter_cheat(pygame.K_a, True, chapters))
 
     def test_rewind_waits_for_text_to_be_read(self):
         from kgb.engine import REWIND_BUTTON
@@ -573,10 +761,9 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.room.number, 49)
         eng.do(V.INSPECT, V.LINK, 144)
         self.assertIsNone(eng.menu)                            # the drawer is locked
-        eng.do(V.GO, V.LINK, 136)                              # no matches yet: the port's warning
-        self.assertEqual(eng.messages[-1], "You stop, suddenly feeling as though you forgot something.")
-        self.assertEqual(eng.room.number, 49)
-        eng.do(V.GO, V.LINK, 136)
+        eng.do(V.GO, V.LINK, 136)                              # no matches, but only the office door
+        self.assertNotIn("forgot something", eng.messages[-1])
+        self.assertEqual(eng.room.number, 48)
         eng.do(V.TALK, V.CHR, 36)
         self.pick(eng, "the key to Golitsin's drawer.")
         self.assertEqual(eng.messages[-1], "He hands you a small key.")
@@ -749,8 +936,10 @@ class SettingsMenu(unittest.TestCase):
         eng.settings_menu()
         self.pick("Graphics")
         self.assertEqual(eng.menu[0], "Graphics")
+        from kgb.remaster import have_patches
         self.assertEqual(self.texts(), ["Display\tFull screen", "Resolution\t960 x 600",
-                                       "Mode\tEnhanced", "Background\tTextured"])
+                                       "Mode\tEnhanced", "Background\tTextured"] +
+                         (["Redrawn pictures\tOn"] if have_patches() else []))   # none in a clone
         self.pick("Display")
         self.assertEqual(self.texts(), ["Windowed", "\x01Full screen"])
         self.pick("Windowed")
@@ -1019,6 +1208,7 @@ class OpeningTitle(unittest.TestCase):
 
     def test_opening_order(self):
         from kgb.display import Display
+        import pygame
         from kgb.title import Opening
         for g, credits in ((DSK, True), (GAME, False)):
             if not g:
@@ -1035,7 +1225,11 @@ class OpeningTitle(unittest.TestCase):
                 diff = sum(page.get_at((x, y)) != title.get_at((x, y))
                            for x in range(0, 320, 4) for y in range(0, 200, 4))
                 self.assertTrue(0 < diff < 800)                 # letters, the title around them
-            self.assertIs(o.frame(o.length + 1), None)
+            # it never ends by itself: the credits start over, or the title stays
+            again = o.frame(o.length + (start + 1 - o.loop_from)) if credits else o.frame(o.length + 1)
+            self.assertIsNotNone(again)
+            if credits:
+                self.assertEqual(pygame.image.tostring(again, "RGB"), pygame.image.tostring(page, "RGB"))
             cryo_ms = o.sections[1]
             self.assertAlmostEqual(o.music_at - cryo_ms, (400 + 9 * 6) * 5957 * 1000 / 1193182,
                                    places=3)

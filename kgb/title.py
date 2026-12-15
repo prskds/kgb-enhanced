@@ -11,6 +11,8 @@ the player's own files:
 4. the credits, GENEA.SQX in the POLCG.SQX font (sub_1fc1, sub_784e), over the finished title:
    each page blends in over it in 5 steps and is drawn solid, held 500 ticks (or `# P n`),
    blends back out to the title in 5 steps, then the title alone 50 ticks (see _Credits).
+   The port's own: after the last page the credits start over, and go on (with the music)
+   until a click or a key; a copy without credits holds its last picture.
 
 Ticks are the game's timer: PIT divisor 0x1745, 200.3 a second. A click or a key fades the part
 on screen out quickly and goes on with the next one, as the original's logo wait does (sub_53ab
@@ -115,7 +117,9 @@ class Opening:
             add("frame", HOLD_TICKS, imgs[-1])
         else:
             self.music_at = t
+        self.loop_from = None                         # where the credits start (they repeat)
         if game.has("GENEA.SQX") and game.has("POLCG.SQX") and game.has("KGB.SEK"):
+            self.loop_from = t
             font = parse_bank(decompress_a(game.read("POLCG.SQX"), 2)[0])
             used = {c for gl in font if gl and gl.pixels for c in gl.pixels if c}
             if used <= set(CONSPIRACY_FONT):
@@ -160,7 +164,13 @@ class Opening:
         return next((s for s in self.sections if s > t), None)
 
     def frame(self, t):
-        """The picture at t ms, or None once the opening is over."""
+        """The picture at t ms. It never ends by itself: past the end the credits start over
+        (or the last picture stays); None only for an opening with nothing in it."""
+        if t >= self.length and self.parts:
+            if self.loop_from is not None and self.length > self.loop_from:
+                t = self.loop_from + (t - self.loop_from) % (self.length - self.loop_from)
+            else:
+                return self.frame(self.parts[-1][1])
         for kind, start, length, img in self.parts:
             if start <= t < start + length:
                 if kind == "black":

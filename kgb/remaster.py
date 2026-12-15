@@ -1,0 +1,281 @@
+"""The remaster: redrawn pictures (4x) applied as patches to the player's own game pictures.
+
+A patch never holds a game picture. For each picture the game draws (a room's background, a
+portrait's face in each talking frame, a full-screen picture) it holds the difference between
+the redrawn picture and the original enlarged 4 times, filed under a fingerprint of the
+original's pixels (`fingerprint`). Without the player's copy a patch is noise; with it, the game
+adds the two back together at startup (Remaster.hires).
+
+Patches live in `remaster/<fingerprint>.webp` (WebP, RGB or RGBA; each channel holds half the
+difference + 128, so differences up to 255 fit: a portrait's new soft outline where the original
+was transparent). Making them (developers only, needs numpy and Pillow):
+
+  py -3 -m kgb remaster export DIR      the pictures of every game copy found, at 1x, into DIR
+  (upscale DIR into another folder with the same file names, outside the game)
+  py -3 -m kgb remaster make SRC UP     the patches from those pairs, into remaster/
+"""
+import hashlib
+import os
+
+PATCH_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "remaster")
+SCALE = 4
+
+
+def have_patches(folder=PATCH_DIR):
+    """The remaster's patches are here (a clone of the repo has none: the pictures stay the
+    originals, and the settings do not offer them)."""
+    try:
+        return any(n.endswith(".webp") for n in os.listdir(folder))
+    except OSError:
+        return False
+
+
+def fingerprint(surf):
+    """16 hex digits from the picture's size and RGBA pixels."""
+    import pygame
+    data = pygame.image.tostring(surf, "RGBA")
+    h = hashlib.sha1(b"%dx%d:" % surf.get_size())
+    h.update(data)
+    return h.hexdigest()[:16]
+
+
+def apply_patch(big, delta):
+    """big (the original at 4x) + 2 (delta - 128), with saturating blends: subtract where the
+    delta is below 128, add where above (each twice)."""
+    import pygame
+    alpha = bool(delta.get_flags() & pygame.SRCALPHA)
+    add, sub = (pygame.BLEND_RGBA_ADD, pygame.BLEND_RGBA_SUB) if alpha else \
+        (pygame.BLEND_RGB_ADD, pygame.BLEND_RGB_SUB)
+    mid = (128, 128, 128, 128) if alpha else (128, 128, 128)
+    up = delta.copy()
+    up.fill(mid, special_flags=sub)                   # max(delta - 128, 0)
+    down = pygame.Surface(delta.get_size(), delta.get_flags(), delta)
+    down.fill(mid)
+    down.blit(delta, (0, 0), special_flags=sub)       # max(128 - delta, 0)
+    out = big.copy()
+    for _ in range(2):
+        out.blit(down, (0, 0), special_flags=sub)
+    for _ in range(2):
+        out.blit(up, (0, 0), special_flags=add)
+    return out
+
+
+class Remaster:
+    """The patches found in remaster/, applied on demand and kept."""
+
+    def __init__(self, folder=PATCH_DIR):
+        self.folder = folder
+        try:
+            self.keys = {n[:-5] for n in os.listdir(folder) if n.endswith(".webp")}
+        except OSError:
+            self.keys = set()
+        self._done = {}
+
+    def __bool__(self):
+        return bool(self.keys)
+
+    def hires(self, surf, key=None):
+        """The redrawn picture (4x) for a 1x picture, or None when there is no patch for it."""
+        import pygame
+        key = key or fingerprint(surf)
+        if key in self._done:
+            return self._done[key]
+        out = None
+        if key in self.keys:
+            try:
+                delta = pygame.image.load(os.path.join(self.folder, key + ".webp"))
+                alpha = bool(delta.get_flags() & pygame.SRCALPHA)
+                src = surf.convert_alpha() if alpha else surf.convert()
+                big = pygame.transform.scale(src, (surf.get_width() * SCALE, surf.get_height() * SCALE))
+                if delta.get_size() == big.get_size():
+                    out = apply_patch(big, delta.convert_alpha() if alpha else delta.convert())
+            except (pygame.error, OSError):
+                out = None
+        self._done[key] = out
+        return out
+
+
+# ---- making patches (developers) ----
+def frame_surface(spr, pal, color=0):
+    """A bank frame (w, h, stride, pixels; index 0 clear) as RGBA, its colours moved by
+    `color`. None for an empty frame."""
+    import pygame
+    if spr is None or not spr.pixels or spr.w <= 0 or spr.h <= 0:
+        return None
+    out = bytearray(spr.w * spr.h * 4)
+    px, st = spr.pixels, spr.stride
+    for y in range(spr.h):
+        for x in range(spr.w):
+            c = px[y * st + x]
+            if c:
+                r, g, b = pal[(c + color) & 0xff]
+                o = (y * spr.w + x) * 4
+                out[o:o + 4] = bytes((r, g, b, 255))
+    return pygame.image.frombuffer(bytes(out), (spr.w, spr.h), "RGBA").copy()
+
+
+def sprite_surface(pack, part, pal):
+    """A layout part's frame as the room draws it (shrunk, its colours moved), before any
+    mirroring: RGBA, clear where the frame is. None for an empty frame."""
+    return frame_surface(pack.sprite(part.bank, part.frame, part.shrink), pal, part.color)
+
+
+def panel_surface(panel, pal):
+    """The panel under the view (TAB.SCR's rows from VIEW_H down), as the game shows it."""
+    import pygame
+    from .engine import SCREEN_H, SCREEN_W, VIEW_H
+    s = pygame.Surface((SCREEN_W, SCREEN_H - VIEW_H), depth=8)
+    s.set_palette([tuple(c) for c in pal])
+    s.get_buffer().write(bytes(panel[SCREEN_W * VIEW_H:SCREEN_W * SCREEN_H]), 0)
+    return s.convert(24)
+
+
+def title_pieces(frames, chapter, pal):
+    """[(RGBA surface, x, y)] of a chapter's title in the intro picture's palette: 'KGB' (or the
+    CD's 'CONSPIRACY'), 'Chapter' and the digit, from POLTIT.ANC frames (sub_16e1, DS 0x894)."""
+    if not frames:
+        return []
+    wide = frames[0].w > 200                          # CSPPRG: 'CONSPIRACY' at x 1
+    out = []
+    for i, x, y in ((0, 1 if wide else 104, 25), (1, 48, 86), (chapter + 1, 246, 86)):
+        if i < len(frames):
+            img = frame_surface(frames[i], pal)
+            if img is not None:
+                out.append((img, x, y))
+    return out
+
+
+def people_parts(room, hide, show):
+    """[(index, part)] the characters a room draws with these hide and show sets (as
+    pac.render_room picks them), in drawing order; shadow parts left out."""
+    out = []
+    for i, p in enumerate(room.parts):
+        if p.sprite_word & 0x3FF in show and not p.shade:
+            out.append((i, p))
+    return out
+
+
+def pictures(game):
+    """(name, 1x surface) of every picture the remaster covers in one game copy: each room's
+    background without characters, every character's sprite in each room, the panel, every
+    object of the inventory, every talking frame of every portrait, the full-screen pictures. Drawn exactly as the game draws them, so the fingerprints match."""
+    import pygame
+    from .display import Portrait
+    from .engine import PORTRAITS, SCREEN_W, VIEW_H
+    from .pac import Pack, render_room
+    pal = game.ui_palette()
+    panel, _ = game.load_background("TAB")
+    for ch in game.chapter_numbers():
+        pack = Pack(game.read("CHAP%d.PAC" % ch))
+        for room in range(1, pack.room_count + 1):
+            try:
+                buf = bytearray(panel)
+                zones = pack.room(room).zones
+                hide = {z.character[1] for z in zones if z.character}
+                render_room(pack, room, buf, hide=hide, show=set(), palette=pal, dark=0, bottom=VIEW_H)
+            except Exception:
+                continue
+            s8 = pygame.Surface((SCREEN_W, VIEW_H), depth=8)
+            s8.set_palette([tuple(c) for c in pal])
+            s8.get_buffer().write(bytes(buf[:SCREEN_W * VIEW_H]), 0)
+            if len(set(bytes(buf[:SCREEN_W * VIEW_H]))) < 4:
+                continue                              # an empty slot in the pack
+            yield "room%d_%03d" % (ch, room), s8.convert(24)
+            for i, part in enumerate(pack.room(room).parts):
+                if part.sprite_word & 0x3FF in hide and not part.shade:
+                    tile = sprite_surface(pack, part, pal)
+                    if tile is not None:
+                        yield "spr%d_%03d_%02d" % (ch, room, i), tile
+    yield "panel", panel_surface(panel, pal)
+    from .engine import CHAPTER_PICTURES
+    banks = [game.title_bank()]
+    try:
+        own = game.load_bank("POLTIT")                # the CD's own 'CONSPIRACY' too
+        if own and own[0].w > 200:
+            banks.append(own)
+    except Exception:
+        pass
+    for ch in game.chapter_numbers():
+        try:
+            _, ppal = game.load_background(CHAPTER_PICTURES[(ch - 1) % 4])
+        except Exception:
+            continue
+        ppal = [tuple(c) for c in ppal]
+        for b, frames in enumerate(banks):
+            for i, (img, _, _) in enumerate(title_pieces(frames, ch, ppal)):
+                yield "title%d_%d%s" % (ch, i, "c" if b else ""), img
+    for ch in game.chapter_numbers():
+        try:
+            bank = game.load_bank("OB%d" % ch)
+        except Exception:
+            continue
+        for n, f in enumerate(bank, 1):
+            obj = frame_surface(f, pal)
+            if obj is not None:
+                yield "obj%d_%03d" % (ch, n), obj
+    seen = set()
+    for ch in game.chapter_numbers():
+        for name in PORTRAITS.get(ch, ()):
+            if name in seen:
+                continue
+            seen.add(name)
+            try:
+                p = Portrait(game.read(name + ".SQX"), pal)
+            except Exception:
+                continue
+            for k, face in enumerate(p.talking):
+                yield "face_%s_%02d" % (name, k), face
+    for n in sorted(os.listdir(game.root)):
+        if n.upper().endswith(".SCR") and n.upper() != "TAB.SCR":
+            try:
+                pix, ppal = game.load_background(n[:-4])
+            except Exception:
+                continue
+            s = pygame.Surface((SCREEN_W, 200), depth=8)
+            s.set_palette([tuple(c) for c in ppal])
+            s.get_buffer().write(bytes(pix[:SCREEN_W * 200]).ljust(SCREEN_W * 200, b"\0"), 0)
+            yield "scr_%s" % n[:-4].upper(), s.convert(24)
+
+
+def export(folder, games):
+    """Every picture of these copies into folder as <name>__<fingerprint>.png, once each."""
+    import pygame
+    os.makedirs(folder, exist_ok=True)
+    done, count = set(), 0
+    for game in games:
+        for name, surf in pictures(game):
+            key = fingerprint(surf)
+            if key in done:
+                continue
+            done.add(key)
+            pygame.image.save(surf, os.path.join(folder, "%s__%s.png" % (name, key)))
+            count += 1
+    return count
+
+
+def make(src, up, out=PATCH_DIR, quality=92):
+    """A patch for every picture in src that has its redrawn version (same file name) in up."""
+    import numpy as np
+    from PIL import Image
+    os.makedirs(out, exist_ok=True)
+    made, clipped = 0, 0
+    for name in sorted(os.listdir(src)):
+        if "__" not in name or not os.path.exists(os.path.join(up, name)):
+            continue
+        key = name.rsplit("__", 1)[1][:-4]
+        one = Image.open(os.path.join(src, name))
+        alpha = one.mode == "RGBA"
+        mode = "RGBA" if alpha else "RGB"
+        a = np.asarray(one.convert(mode)).astype(np.int16)
+        b = np.asarray(Image.open(os.path.join(up, name)).convert(mode)).astype(np.int16)
+        big = a.repeat(SCALE, 0).repeat(SCALE, 1)
+        if b.shape != big.shape:
+            print("size differs, skipped:", name, b.shape, big.shape)
+            continue
+        d = np.round((b - big) / 2) + 128
+        clipped += int(((d < 0) | (d > 255)).sum())
+        Image.fromarray(d.clip(0, 255).astype(np.uint8), mode).save(
+            os.path.join(out, key + ".webp"), quality=quality, alpha_quality=100, method=6,
+            exact=True)
+        made += 1
+    return made, clipped

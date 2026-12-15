@@ -71,7 +71,9 @@ SAVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 # for now (an upscaled set may come later).
 DEFAULT_OPTIONS = {"fullscreen": True, "scale": 3, "background": "textured", "graphics": "enhanced",
                    "copy": "",         # copy: the game folder chosen (relative to the project)
-                   "music": "enhanced"}  # settings menu > Music > Sound: the AdLib tunes
+                   "music": "enhanced",  # settings menu > Music > Sound: the AdLib tunes
+                   "remaster": True,    # Enhanced: the redrawn pictures (kgb/remaster.py)
+                   "welcomed": False}   # the first start's choice of graphics and music is made
                                          # "enhanced" (stereo, doubled) or "original", or "mt32"
                                          # (shown as MIDI: the MT-32 tunes to a MIDI device)
 MUSIC_DEVICES = ("enhanced", "original", "mt32")
@@ -127,6 +129,14 @@ MAP_BUTTON = (69, 161, 127, 198)
 SLOT = (139, 165, 203, 194)        # DS 0x274: the middle slot (x 139-202, y 165-193)
 HOURGLASS = (215, 161, 252, 198)   # panel button: let time pass
 PLAYER = 0x29                      # Rukov's character number
+STREETS = 12                       # chapter 1: rooms 1-12 are Kursk Street and its side streets
+BODIES = (10, 12)                  # the barman and Lyonka: the bodies the script looks for (L3db2)
+PASSERSBY = (23, 24, 26, 27, 28)   # the street's random passers-by (event 47; not 25, whose scene
+                                   # about a body is the script's own)
+BODY_FOUND = 0x02                  # cur.bit[0x4].6: someone has noticed the body
+WITNESS_TEXT = ("%s stares at the body, then backs away and runs off, shouting for the "
+                "militia.")
+MATCH_BURNING = 0x48               # cur[0x48]: the player's match burns (bit 0)
 SETTINGS_VERB, MAP_VERB = 32, 40
 SHRINK = 0x34                      # sub_6bbd: pictures in the slot at 52/256 of their size
 BEIGE = 0x4A                       # fill of the slot, the map and the inventory (sub_0b1a, sub_6106)
@@ -190,7 +200,8 @@ CHAPTER_PICTURES = ("PLACROUG", "TRAIN", "MERPETER", "TABANG")
 
 class Effect:
     """A character coming in ('in': a rectangle grows from the door to the sprite, then the
-    sprite dissolves in) or going out ('out': the reverse), or the wipe to another room."""
+    sprite dissolves in) or going out ('out': the reverse), changing ('swap': the old picture
+    dissolves into the new one), or the wipe to another room."""
 
     def __init__(self, kind, scene, who=0, door=None, to=None, side=0, picture=None, text=""):
         self.kind, self.scene, self.who, self.door, self.to, self.side = kind, scene, who, door, to, side
@@ -393,16 +404,22 @@ class Engine(Hooks):
             if len(self._screens) > 32:
                 self._screens = {}
             buf = bytearray(self.panel)
-            zones = self.pack.room(room).zones
-            hide = {z.character[1] for z in zones if z.character}
-            show = set()
-            for c, spr in here.items():               # a sprite this room lacks: the first zone (@0x47e0)
-                mine = [z.character[1] for z in zones if z.character and z.character[0] == c]
-                show.add(spr if spr in mine or not mine else mine[0])
+            hide, show = self.scene_sprites(scene)
             render_room(self.pack, room, buf, hide=hide, show=show, palette=self.pal,
                         dark=dark, bottom=VIEW_H)
             self._screens[key] = buf
         return self._screens[key]
+
+    def scene_sprites(self, scene):
+        """(hide, show): the sprite numbers of a room's characters, and of those drawn now."""
+        room, here = scene
+        zones = self.pack.room(room).zones
+        hide = {z.character[1] for z in zones if z.character}
+        show = set()
+        for c, spr in here.items():                   # a sprite this room lacks: the first zone (@0x47e0)
+            mine = [z.character[1] for z in zones if z.character and z.character[0] == c]
+            show.add(spr if spr in mine or not mine else mine[0])
+        return hide, show
 
     def darkness(self, room):
         """How dark a room is drawn (KGBPRG 0x698b): 0 when lit; for an unlit room (room bit 2,
@@ -415,7 +432,18 @@ class Engine(Hooks):
                 return 0
         except Exception:
             return 0
-        return 3 - (self.vm.cur_byte(0x48) & 1)
+        return 3 - (self.vm.cur_byte(MATCH_BURNING) & 1)
+
+    def match_light(self):
+        """The port's own: while a match burns in a dark room, the room as it is lit (8-bit,
+        view rows), for the display to show around the flame. None otherwise (lit room, no
+        match, the inventory or map open, rewinding)."""
+        if self.mode or self.rewind is not None:
+            return None
+        scene = self.view_scene()
+        if scene[0] != self.room.number or self.darkness(scene[0]) != 2:
+            return None
+        return self.screen_for(scene, 0)
 
     def view_scene(self):
         """What the view shows now: the scene of the message on screen, else the room as it is
@@ -450,6 +478,13 @@ class Engine(Hooks):
                 now[c] = here[c]
                 self._effects.append(Effect("in", (room, dict(now)), c,
                                             self._door(room, c, here[c], was.get(c, 0))))
+            for c in [c for c in here if c in now and here[c] != now[c]]:
+                # Someone changes before your eyes (Golitsin's sister sits down, @0x54a8): the
+                # old picture dissolves into the new one, as someone arriving does.
+                a, b = (room, dict(now)), (room, {**now, c: here[c]})
+                if self.screen_for(a) != self.screen_for(b):
+                    self._effects.append(Effect("swap", a, c, to=b))
+                now[c] = here[c]
         elif 1 <= old <= self.pack.room_count:
             still = self.vm.characters_in(old)
             now = dict(before)
@@ -615,11 +650,14 @@ class Engine(Hooks):
                 break           # a menu is open: the game waits for it before checking events
             if not self.vm.fire_events():
                 break
+        self._witnessed()
         self._end_sentence()
         self._observe()
         if self._effects:
             self.tail_effects += self._effects
             self._effects = []
+        if hasattr(self, "warnings"):
+            self.warnings.arrived(self.vm.room, self.visited)
         if hasattr(self, "warnings") and not self.vm.choices():
             for text in self.warnings.entering(self.vm.room):
                 self._message(text)                   # after the room's own words
@@ -632,6 +670,31 @@ class Engine(Hooks):
         if not self._next_chapter():
             self.redraw()
         self._log()
+
+    def _witnessed(self):
+        """The port's own (chapter 1, Kursk Street): a passerby who sees a body in the street
+        with you runs for the militia. The script's own sirens and arrest follow: the flag it
+        sets when the body is found (cur.bit[0x4].6, L3db2) and event 46 a minute later. The
+        original reacts only to a body left in another street, or by chance with the man of
+        around forty (his "What are you playing at?" scene, left as it is)."""
+        vm = self.vm
+        if self.chapter != 1 or vm.cur_byte(4) & BODY_FOUND or not 1 <= vm.room <= STREETS:
+            return
+        if self.name(V.CHR, BODIES[-1]) != "Lyonka":
+            return                                    # another copy, other numbers: leave it
+        if not any(vm.can_carry(b) and vm.field(1, b, V.CHR_ROOM) == vm.room for b in BODIES):
+            return
+        seen = [c for c in PASSERSBY if vm.field(1, c, V.CHR_ROOM) == vm.room]
+        if not seen:
+            return
+        who = seen[0]
+        text = WITNESS_TEXT % self.name(V.CHR, who)
+        self._message(text[0].upper() + text[1:])
+        for c in seen:
+            vm.data[vm.record(1, c) + V.CHR_ROOM] = 0     # they run off
+        vm.data[vm.cur + 4] |= BODY_FOUND
+        vm.schedule(0, 0, 0, 45)                      # the script's own search for a body: done
+        vm.schedule(0x80, 0x80, 0x81, 46)             # the sirens, in a minute
 
     # ---- rewind (kgb/rewind.py) ----
     def _log(self, changed=False):
@@ -1034,7 +1097,11 @@ class Engine(Hooks):
                 if x1 <= x < x2 and y1 <= y < y2:
                     return kind, n
             return None
-        return self.target_of(self.zone_at(x, y))
+        z = self.zone_at(x, y)
+        if z is None and self.held and not self.vm.carrying and \
+                any(q.link is None and q.character is None for q in self.room.zones):
+            return V.ROOM, self.room.number           # the port's own: drop it anywhere on the floor
+        return self.target_of(z)
 
     # ---- the inventory screen, the map, the middle slot ----
     def ob(self, n):
@@ -1115,7 +1182,10 @@ class Engine(Hooks):
         if held and kind == V.CHR:
             self.subject = (V.ITEM, held)             # @0x0765: <1ffc> names the item ("doesn't want the …")
         self.talk_with = self.vm.talking = None
+        lit = self.vm.cur_byte(MATCH_BURNING) & 1
         self.vm.act(verb, kind, n, held)
+        if self.mode == "inventory" and not lit and self.vm.cur_byte(MATCH_BURNING) & 1:
+            self.mode = None                          # a match struck: the room, by its light
         if kind == V.CHR and self.vm.talking == n and self.vm.choices():
             self.talk_with = n                        # the talk menu is open
         if held:
@@ -1451,7 +1521,16 @@ class Engine(Hooks):
                  ("Resolution\t" + self._resolution_text(o["scale"]), True, self._resolution_menu),
                  ("Mode\t" + o["graphics"].capitalize(), True, self._mode_menu),
                  ("Background\t" + o["background"].capitalize(), True, self._background_menu)]
+        from .remaster import have_patches
+        if o["graphics"] == "enhanced" and have_patches():   # only with the patches here
+            items.append(("Redrawn pictures\t" + ("On" if o["remaster"] else "Off"), True,
+                          self._remaster_menu))
         self.menu = ("Graphics", items)
+
+    def _remaster_menu(self):
+        """Enhanced: the remaster's redrawn rooms, portraits and pictures (kgb/remaster.py),
+        shown at 640x400 and up where the remaster/ folder has them."""
+        self._choice("Redrawn pictures", [("On", True), ("Off", False)], "remaster")
 
     def copies(self):
         """[(folder relative to the project, edition)] of the game copies in the project."""
@@ -1963,9 +2042,16 @@ class Engine(Hooks):
                 return True           # on its title bar or between rows: nothing
             self.menu, self._menu_stack = None, []
             return True
-        if self.choice_box():
+        box = self.choice_box()
+        if box:
             # While a reply panel is up the main loop sends clicks only to it (@0x0116: with
-            # game_state set, neither the room nor the panel buttons answer).
+            # game_state set, neither the room nor the panel buttons answer). The port's own:
+            # a click outside the panel ends a talk that may be left, as the square does.
+            x1, y1, w, h = box[:4]
+            top = y1 - (MENU_HEADER_H if box[4] else 0)
+            outside = not (x1 <= x < x1 + w and top <= y < y1 + h)
+            if outside and self.vm.choices() and not self.vm.must_answer():
+                self.stop_talking()
             return True
         def inside(r):
             return r[0] <= x < r[2] and r[1] <= y < r[3]
@@ -2158,13 +2244,23 @@ class Engine(Hooks):
         xs, ys = self._shrink_steps(w), self._shrink_steps(h)
         return len(xs), len(ys), [pixels[y * stride + x] for y in ys for x in xs]
 
-    def _draw_inventory(self, buf):
+    def inventory_pictures(self):
+        """[(OB frame, x, y)] the inventory screen draws: Rukov in his outfit, then each item
+        (not the one in hand)."""
+        out = []
         f = self.ob(self.outfit_frame())
         if f:
-            self._blit8(buf, f, *FIGURE_AT, clip_h=VIEW_H)
+            out.append((f,) + FIGURE_AT)
         for (kind, n), (x1, y1, x2, y2) in self.inventory_spots():
             if kind == V.ITEM and n != self.held:
-                self._blit8(buf, self.ob(self.vm.get((0x7E << 8) | n)), x1, y1, clip_h=VIEW_H)
+                g = self.ob(self.vm.get((0x7E << 8) | n))
+                if g:
+                    out.append((g, x1, y1))
+        return out
+
+    def _draw_inventory(self, buf):
+        for f, x, y in self.inventory_pictures():
+            self._blit8(buf, f, x, y, clip_h=VIEW_H)
 
     def _draw_map(self, buf):
         """The floor plan, showing only the rooms visited (frames, thumbnails, doors)."""
@@ -2324,6 +2420,73 @@ def play_opening(eng, display, window, present_image):
         clock.tick(60)
 
 
+def welcome_choice(eng, display, window, present_image, view):
+    """The first start (the port's own): before anything else, Graphics (Enhanced or Classic)
+    and Music (Enhanced, Original or MIDI), each played as it is picked. Start, Return or Esc
+    keeps what is chosen and goes on. False if the window was closed."""
+    import pygame
+    from .title import TITLE_TUNE
+    o = eng.options
+    chosen = {"graphics": o["graphics"], "music": o["music"]}
+    box = eng.jukebox
+    midi = bool(box and box.mt32_available())
+    disabled = set() if midi else {("music", "mt32")}
+    if chosen["music"] == "mt32" and not midi:
+        chosen["music"] = "enhanced"
+
+    def listen():
+        if box:
+            box.set_device(chosen["music"])
+            box.start(TITLE_TUNE)
+    listen()
+    clock = pygame.time.Clock()
+    mouse = None
+    while True:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                return False
+            if ev.type == pygame.MOUSEMOTION:
+                k, ox, oy = view
+                mouse = (min(SCREEN_W - 1, max(0, (ev.pos[0] - ox) // k)),
+                         min(SCREEN_H - 1, max(0, (ev.pos[1] - oy) // k)))
+            done = ev.type == pygame.KEYDOWN and ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER,
+                                                             pygame.K_SPACE, pygame.K_ESCAPE)
+            if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and mouse:
+                for (key, value), (x, y, w, h) in display.welcome_layout().items():
+                    if x <= mouse[0] < x + w and y <= mouse[1] < y + h and (key, value) not in disabled:
+                        if key == "start":
+                            done = True
+                        elif chosen[key] != value:
+                            chosen[key] = value
+                            if key == "music":
+                                listen()
+            if done:
+                o.update(chosen, welcomed=True)
+                save_options(o)
+                if box:
+                    box.stop()
+                return True
+        if box:
+            box.update()
+        k = view[0]
+        display.hires_k = k                           # this screen's text is always sharp
+        img = display.welcome_screen(eng, chosen, disabled, mouse)
+        present_image(window, img, lambda w: display.draw_hires(w, k, view[1], view[2])
+                      if display.hires_k >= 2 else None)
+        clock.tick(60)
+
+
+def chapter_cheat(key, c_held, chapters):
+    """The debugging shortcut: with C held, a number key starts that chapter from its
+    beginning. The chapter, or None (C not held, not a digit, or no such chapter here)."""
+    import pygame
+    if not c_held:
+        return None
+    digits = {getattr(pygame, name % n): n for n in range(1, 10) for name in ("K_%d", "K_KP%d")}
+    n = digits.get(key)
+    return n if n in chapters else None
+
+
 def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=(), music=True,
         fullscreen=None, title=True):
     """Open the game as the settings say (settings menu > Graphics: full screen with the picture
@@ -2374,6 +2537,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         # Enhanced, k >= 2: some text and the pointer are drawn after scaling (Display.draw_hires)
         display.hires_k = k if eng.options["graphics"] == "enhanced" and not screenshot else 0
         img = display.compose(eng, mouse, now)
+        frame = img                                   # as composed (the redraws compare with it)
         level = 1.0
         if fade[0] and now is not None:
             start, into = fade[0]
@@ -2384,8 +2548,11 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                 from .title import _dim
                 level = f if into else 1 - f
                 img = _dim(img, level)
-        present_image(window, img, lambda w: display.draw_hires(w, k, ox, oy, level)
-                      if display.hires_k >= 2 else None)
+        def after(w):
+            if display.hires_k >= 2:
+                display.draw_remaster(w, frame, k, ox, oy, level)   # the redrawn pictures
+                display.draw_hires(w, k, ox, oy, level)
+        present_image(window, img, after)
 
     def present_image(window, img, after=None):
         """A 320 x 200 picture (the game's frame, or the opening's), at the chosen size,
@@ -2437,6 +2604,12 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
     if music:
         from .music import Music
         eng.jukebox = Music(eng.game, eng.options["music"])
+    if not eng.options["welcomed"]:                  # the first start: graphics and music
+        if not welcome_choice(eng, display, window, present_image, view):
+            if eng.jukebox:
+                eng.jukebox.close()
+            pygame.quit()
+            return 0
     if title and eng.chapter == 1 and room is None:
         if not play_opening(eng, display, window, present_image):
             if eng.jukebox:
@@ -2498,9 +2671,9 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                     eng.goto(eng.room.number + 1)
                 elif ev.key == pygame.K_PAGEDOWN:
                     eng.goto(eng.room.number - 1)
-                elif pygame.K_1 <= ev.key <= pygame.K_9 and \
-                        ev.key - pygame.K_0 in eng.game.chapter_numbers():
-                    eng.load_chapter(ev.key - pygame.K_0)
+                elif (ch := chapter_cheat(ev.key, pygame.key.get_pressed()[pygame.K_c],
+                                          eng.game.chapter_numbers())):
+                    eng.load_chapter(ch)              # C + 1-4: start that chapter (debugging)
         if eng.finished:                              # Quit, from the menu or the script (255)
             running = False
             fade[0] = (pygame.time.get_ticks(), False)

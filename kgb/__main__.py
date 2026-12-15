@@ -149,8 +149,14 @@ def main(argv=None):
                            ("export-text", "write all dialogue as UTF-8 text"),
                            ("script", "write a readable listing of a chapter's script"),
                            ("warnings", "list the port's one-time warnings (kgb/warnings.py)"),
-                           ("hints", "list the port's hints (kgb/hints.py)")):
+                           ("hints", "list the port's hints (kgb/hints.py)"),
+                           ("remaster", "make the remaster's patches (developers; kgb/remaster.py)")):
         sp = sub.add_parser(name, help=helptext)
+        if name == "remaster":
+            sp.add_argument("action", choices=("export", "make"))
+            sp.add_argument("folders", nargs="+",
+                            help="export: the folder for the 1x pictures; make: SRC UP")
+            continue
         sp.add_argument("game", nargs="?", help="game folder (containing CSPPRG.EXE or KGBPRG.EXE)")
         if name.startswith("export"):
             sp.add_argument("-o", "--out", default="kgb_export")
@@ -181,6 +187,22 @@ def main(argv=None):
         print("%d hints (add or remove them in kgb/hints.py):\n" % len(HINTS))
         for h in HINTS:
             print(describe(h) + "\n")
+        return 0
+    if cmd == "remaster":
+        from . import remaster
+        if args.action == "export":
+            import os
+            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+            import pygame
+            pygame.init()
+            pygame.display.set_mode((1, 1))
+            from . import gamefiles
+            games = [gamefiles.GameDir(d) for d in gamefiles.project_game_dirs()]
+            n = remaster.export(args.folders[0], games)
+            print("%d pictures from %d copies into %s" % (n, len(games), args.folders[0]))
+        else:
+            made, clipped = remaster.make(args.folders[0], args.folders[1])
+            print("%d patches into %s (%d values clipped)" % (made, remaster.PATCH_DIR, clipped))
         return 0
     path = getattr(args, "game", None) or guess_game_dir()
     if cmd == "play":
