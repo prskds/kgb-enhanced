@@ -66,9 +66,9 @@ py -3 -m kgb play --window          # in a window instead of full screen (this r
 py -3 -m kgb play --no-title        # skip the logo, the KGB title and the credits
 ```
 
-The very first start asks two things before anything plays: the graphics (Enhanced or Classic) and
-the music (Enhanced, Original or MIDI), each tune playing as you pick it; both can be changed later in
-the settings.
+The very first start asks a few things before anything plays: the graphics (Enhanced or Classic),
+the music (Enhanced, Original or MIDI; each tune plays as you pick it), and whether you want the port's
+warnings and hints (both on unless you say otherwise). All can be changed later in the settings.
 
 A new game opens as the original does: Cryo's animated logo (LOGO.HNM, which the original's `logo`
 program played first), the Virgin logo, the 1992 KGB title (KGB.SEK) to BUROKRAT, and the credits. The
@@ -80,14 +80,14 @@ Graphics > Background). Esc when nothing is open asks you to press Esc again to 
 The settings button (bottom left) opens the port's own menu: ask for a hint, save and load (a full-screen
 list, no limit on the number of saved games; each shows its number, the place, the chapter and the game's
 clock, when it was saved, and a small picture of the room; "New save" makes a new one, a click on a save
-saves over it), **Game files** (the release playing and its folder; with more than one copy, picking another
-restarts the game with it), **Graphics** (display: windowed or full screen; resolution: 960x600 up to the
+saves over it), **Game settings** (warnings and hints, each on or off; the release playing and its folder;
+with more than one copy, picking another restarts the game with it), **Graphics** (display: windowed or full screen; resolution: 960x600 up to the
 largest whole multiple of 320x200 your screen holds; mode: Enhanced, the default, adds the port's own
 touches: at 960x600 and up the menu text is drawn at your screen's resolution, bolder and engraved,
 the narration with a thinner dark edge, and the red line above the panel has a block shadow; or Classic, the original look; background: textured
 or black; kept in
 `saves/options.json`), music, backtrack, restart, quit. The mouse wheel scrolls menus; a click
-outside a menu closes it. **Hints** (also the H key) are the port's own, written for it and the same in
+outside a menu closes it. **Hints** (also the H key; they can be turned off) are the port's own, written for it and the same in
 all three releases: the port looks at where you are, what you carry and how far the chapter has got, and
 shows the hint that fits as red narration. Asking again for the same hint says more, up to a plain
 answer. They are listed by `py -3 -m kgb hints` and kept in one table in `kgb/hints.py`; chapter 1 is
@@ -96,7 +96,7 @@ covered step by step, chapters 2 to 4 at their main turning points.
 **Warnings** are the port's own one-time nudges, so that missing something easy to overlook does not leave
 you in a game that can no longer be won: for example "You stop, suddenly feeling as though you forgot
 something." when you leave Golitsin's building without the matches, after his sister's visit (you stop;
-the next try goes through).
+the next try goes through). They can be turned off in settings > Game settings.
 They are listed by `py -3 -m kgb warnings` and kept in one table in `kgb/warnings.py`, where each is an
 entry to add or remove. Saved games remember which were given.
 
@@ -131,7 +131,7 @@ Three releases are supported:
 | KGB, the beta | `KGBPRG.EXE` without chapter 4 | 1-3, English and French |
 
 With more than one copy present, Conspiracy is played first, then the floppy release, then the beta; settings >
-Game files shows which one is playing and switches. A saved game loads only in the
+Game settings shows which one is playing and switches. A saved game loads only in the
 release that made it: each release lays out the game's memory its own way. You can
 also pass a folder (`py -3 -m kgb play D:\games\KGB`), set `KGB_DIR`, or use `C:\KGB`. `py -3 -m kgb info`
 shows which folder and release were picked.

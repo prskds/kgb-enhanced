@@ -228,7 +228,8 @@ class Drawing(unittest.TestCase):
     def test_room_changes_keep_each_room_on_its_own_part(self):
         """A door wipe, the diagonal sweep and the blind: where two rooms happen to have the
         same colour, the other room's redraw must not show through (stray dots in the old
-        room before the transition reached them)."""
+        room before the transition reached them); the blind's rows, mirrored and shifted,
+        show the new room's redraw, not its original."""
         from kgb.display import Display
         from kgb.engine import Effect, Engine, SCREEN_W, SCREEN_H, VIEW_H
         k = 4
@@ -271,6 +272,13 @@ class Drawing(unittest.TestCase):
                             if m.get_at((x, y)):
                                 p = (x * k + 1, y * k + 1)
                                 self.assertEqual(win.get_at(p), ref.get_at(p), (kind, name, t, x, y))
+                if kind == "unroll":                  # the blind's rows: the new room's redraw
+                    for y, src in enumerate(d._fx_rows):
+                        if src is None or y % 3:
+                            continue
+                        for x in range(y % 7, SCREEN_W, 7):
+                            self.assertEqual(win.get_at((x * k + 1, y * k + 1)),
+                                             alone["new"].get_at((x * k + 1, src * k + 1)), (t, x, y, src))
             self.assertGreater(frames, 3, kind)
 
 

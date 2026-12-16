@@ -53,6 +53,10 @@ SQUARE_BUTTONS = [(24, 71, 33, 48), (24, 47, 0, 15), (48, 71, 0, 15), (72, 95, 0
                   (0, 23, 16, 32), (72, 95, 16, 32), (0, 23, 33, 48), (72, 95, 33, 48),
                   (0, 23, 0, 15), (24, 71, 16, 32)]          # verbs 0-8, then 9 = smart pointer
 SMART = 9
+# Hidden (cur[0x40] = the link hidden behind or in, @0x464b): the original shows a sign over the
+# hiding place (the player's account; not traced yet). The port uses SPRITES frame 21, a 26 x 25
+# picture, centred on the place's zone: a stand-in until the original's own is known.
+HIDING_FRAME, HIDING_LINK = 21, 0x40
 
 from .display import ROW_H, PANEL_X, PANEL_W, PANEL_BOTTOM, Display
 
@@ -73,7 +77,9 @@ DEFAULT_OPTIONS = {"fullscreen": True, "scale": 3, "background": "textured", "gr
                    "copy": "",         # copy: the game folder chosen (relative to the project)
                    "music": "enhanced",  # settings menu > Music > Sound: the AdLib tunes
                    "remaster": True,    # Enhanced: the redrawn pictures (kgb/remaster.py)
-                   "welcomed": False}   # the first start's choice of graphics and music is made
+                   "warnings": True,    # the port's one-time nudges (kgb/warnings.py)
+                   "hints": True,       # the port's hints (kgb/hints.py): settings menu and H key
+                   "welcomed": False}   # the first start's choice (look, music, help) is made
                                          # "enhanced" (stereo, doubled) or "original", or "mt32"
                                          # (shown as MIDI: the MT-32 tunes to a MIDI device)
 MUSIC_DEVICES = ("enhanced", "original", "mt32")
@@ -200,8 +206,8 @@ CHAPTER_PICTURES = ("PLACROUG", "TRAIN", "MERPETER", "TABANG")
 
 class Effect:
     """A character coming in ('in': a rectangle grows from the door to the sprite, then the
-    sprite dissolves in) or going out ('out': the reverse), changing ('swap': the old picture
-    dissolves into the new one), or the wipe to another room."""
+    sprite dissolves in) or going out ('out': the reverse), moving to another spot ('swap':
+    the old picture dissolves into the new one), or the wipe to another room."""
 
     def __init__(self, kind, scene, who=0, door=None, to=None, side=0, picture=None, text=""):
         self.kind, self.scene, self.who, self.door, self.to, self.side = kind, scene, who, door, to, side
@@ -303,7 +309,7 @@ class Engine(Hooks):
         self._backtrack = None            # the game kept by cur[0x34] (see backtrack_point)
         self.saves_view = None            # the full-screen list of saved games, when open
         self.quit_prompt = 0              # until when (ms) "Press Esc again to quit" shows
-        self.restart_with = None          # settings > Game files: the copy to start again with
+        self.restart_with = None          # settings > Game settings: the copy to start again with
         self._wait_line = None            # the wait's own line ("You wait…"): the clock runs under it
         self.waiting, self._tick_ms = False, 0.0   # the hourglass: the clock runs (tick)
         self.run_clock = False            # the window sets it: waits run on the clock
@@ -479,10 +485,11 @@ class Engine(Hooks):
                 self._effects.append(Effect("in", (room, dict(now)), c,
                                             self._door(room, c, here[c], was.get(c, 0))))
             for c in [c for c in here if c in now and here[c] != now[c]]:
-                # Someone changes before your eyes (Golitsin's sister sits down, @0x54a8): the
-                # old picture dissolves into the new one, as someone arriving does.
+                # Someone moves to another spot before your eyes (Golitsin's sister sits down,
+                # @0x54a8): the old picture dissolves into the new one, as someone arriving
+                # does. A turn of the head in place (the boat's crew between lines) is instant.
                 a, b = (room, dict(now)), (room, {**now, c: here[c]})
-                if self.screen_for(a) != self.screen_for(b):
+                if self._moved(a, b, c):
                     self._effects.append(Effect("swap", a, c, to=b))
                 now[c] = here[c]
         elif 1 <= old <= self.pack.room_count:
@@ -502,6 +509,31 @@ class Engine(Hooks):
                     side = 0 if (door.x1 + door.x2) // 2 < SCREEN_W // 2 else 1
                     self._effects.append(Effect("wipe", (old, now), to=(room, dict(here)), side=side))
         return self._seen
+
+    def _figure_box(self, scene, c):
+        """The box of what character `c` adds to the picture of `scene`, or None."""
+        room, here = scene
+        rest = dict(here)
+        rest.pop(c, None)
+        a, b = self.screen_for(scene), self.screen_for((room, rest))
+        pts = [i for i in range(SCREEN_W * VIEW_H) if a[i] != b[i]]
+        if not pts:
+            return None
+        xs, ys = [i % SCREEN_W for i in pts], [i // SCREEN_W for i in pts]
+        return min(xs), min(ys), max(xs) + 1, max(ys) + 1
+
+    def _moved(self, a, b, c):
+        """Character `c` looks different in scene b than in a, and not in the same place: their
+        boxes overlap less than half (a sister standing, then sitting on the far side, 0; a
+        head turned, 0.8 and more)."""
+        p, q = self._figure_box(a, c), self._figure_box(b, c)
+        if p is None or q is None:
+            return p != q
+        ix = max(0, min(p[2], q[2]) - max(p[0], q[0]))
+        iy = max(0, min(p[3], q[3]) - max(p[1], q[1]))
+        both = ix * iy
+        union = (p[2] - p[0]) * (p[3] - p[1]) + (q[2] - q[0]) * (q[3] - q[1]) - both
+        return both < union / 2
 
     def _door_zone(self, room, link):
         if link is None:
@@ -659,7 +691,7 @@ class Engine(Hooks):
         if hasattr(self, "warnings"):
             self.warnings.arrived(self.vm.room, self.visited)
         if hasattr(self, "warnings") and not self.vm.choices():
-            for text in self.warnings.entering(self.vm.room):
+            for text in (self.warnings.entering(self.vm.room) if self.options["warnings"] else ()):
                 self._message(text)                   # after the room's own words
         self.menu_parent = None
         self._save_or_load()
@@ -990,6 +1022,8 @@ class Engine(Hooks):
 
     def _add(self, m):
         m.scene = self._observe()
+        if m.speaker > 0 and m.scene:                 # as the original decides it: now
+            m.portrait = self.portrait_of(m.speaker, m.scene)
         m.effects, self._effects = self._effects, []
         if self.tail_effects and not self.messages:   # not played yet: they come first
             m.effects[:0], self.tail_effects = self.tail_effects, []
@@ -1316,7 +1350,7 @@ class Engine(Hooks):
         self._settle()
 
     def go_through(self, link):
-        stop = self.warnings.leaving(self.vm.room, link)
+        stop = self.warnings.leaving(self.vm.room, link) if self.options["warnings"] else None
         if stop:                                      # the port's warning: the player stops
             self._message(stop)
             self._log()
@@ -1387,11 +1421,11 @@ class Engine(Hooks):
         """The port's own settings, in place of the script's menu (verb 32 on the room): saved
         games without a slot limit, graphics, music, restart and quit. A click outside closes it,
         the left column goes back up a level, the wheel scrolls it."""
-        items = [("Ask for a hint", False, self.hint),
-                 ("Save game", False, self._save_menu)]
+        items = [("Ask for a hint", False, self.hint)] if self.options["hints"] else []
+        items.append(("Save game", False, self._save_menu))
         if self.save_info:
             items.append(("Load game", False, self._load_menu))
-        items.append(("Game files", True, self._game_files_menu))
+        items.append(("Game settings", True, self._game_settings_menu))
         items += [("Graphics", True, self._graphics_menu),
                   ("Music", True, self._music_menu)]
         if self._backtrack and self.vm.cur_byte(V.BACKTRACK):
@@ -1559,24 +1593,35 @@ class Engine(Hooks):
     def copy_text(self):
         return "Playing %s from %s" % (self.game.edition, self._rel(self.game.root))
 
-    def _game_files_menu(self):
-        """Settings > Game files: the release playing (picking another copy restarts the game
-        with it) and the folder it is read from."""
+    def _game_settings_menu(self):
+        """Settings > Game settings: the port's help (warnings, hints), the release playing
+        (picking another copy restarts the game with it) and the folder it is read from."""
+        o = self.options
         n = len(self.copies())
-        items = [("Release\t" + self.game.edition, n > 1,
-                  self._copies_menu if n > 1 else self._game_files_menu),
-                 ("Folder\t" + self._rel(self.game.root), False, self._game_files_menu)]
-        self.menu = ("Game files", items)
+        items = [("Warnings\t" + ("On" if o["warnings"] else "Off"), True, self._warnings_menu),
+                 ("Hints\t" + ("On" if o["hints"] else "Off"), True, self._hints_menu),
+                 ("Release\t" + self.game.edition, n > 1,
+                  self._copies_menu if n > 1 else self._game_settings_menu),
+                 ("Folder\t" + self._rel(self.game.root), False, self._game_settings_menu)]
+        self.menu = ("Game settings", items)
+
+    def _warnings_menu(self):
+        """The port's one-time nudges before something that would lose the game for good."""
+        self._choice("Warnings", [("On (default)", True), ("Off", False)], "warnings")
+
+    def _hints_menu(self):
+        """The port's hints: the settings menu's first line and the H key."""
+        self._choice("Hints", [("On (default)", True), ("Off", False)], "hints")
 
     def _copies_menu(self):
-        """Settings > Game files: the copies found; picking another restarts the game with it."""
+        """Settings > Game settings: the copies found; picking another restarts the game with it."""
         here = os.path.normcase(self._rel(self.game.root))
         items = []
         for folder, ed in self.copies():
             mine = os.path.normcase(folder) == here
             items.append(((IN_USE if mine else "") + "%s (%s)" % (ed, folder), False,
                           (lambda f=folder, m=mine: self._switch_copy(f, m))))
-        self.menu = ("Game files", items)
+        self.menu = ("Release", items)
 
     def _switch_copy(self, folder, same):
         self.menu, self._menu_stack = None, []
@@ -1792,16 +1837,50 @@ class Engine(Hooks):
         self._settle()
 
     # ---- layout of the overlays, in 320x200 coordinates ----
-    def portrait_of(self, who):
-        """The speaker's portrait file (@0x62e5): character byte +6, low 7 bits = 1-based index in
-        the chapter's list; shown if the speaker is here and nobody else visible is, or bit 7."""
+    def hiding(self):
+        """The link the player is hidden behind or in (cur[0x40], set @0x464b, cleared as a
+        conversation starts or by the script), if it belongs to the room they are in; else 0."""
+        link = self.vm.cur_byte(HIDING_LINK)
+        if not link or link >= self.state.link_count():
+            return 0
+        return link if self.vm.room in self.state.link_ends(link) else 0
+
+    def hiding_spot(self, w, h):
+        """Where a w x h sign goes over the hiding place: centred on its zone, kept in the
+        view; None when not hidden or the place has no zone here."""
+        z = self._door_zone(self.vm.room, self.hiding())
+        if z is None:
+            return None
+        x = (z.x1 + z.x2) // 2 - w // 2
+        y = (z.y1 + z.y2) // 2 - h // 2
+        return max(0, min(SCREEN_W - w, x)), max(0, min(VIEW_H - h, y))
+
+    def portrait_file(self, who):
+        """The character's portrait file, if they have one (character byte +6, low 7 bits =
+        1-based index in the chapter's list)."""
+        n = self.vm.field(1, who, 6) if who > 0 else 0
+        names = PORTRAITS.get(self.chapter, ())
+        return names[(n & 0x7F) - 1] if 1 <= (n & 0x7F) <= len(names) else None
+
+    def line_portrait(self, m):
+        """The portrait a line is shown with: decided when it was said (the original decides as
+        the line comes up, in the middle of the script, which may change the speaker's byte +6
+        further on: Savinkov's bit 7 is set only when he catches you, @0x2878)."""
+        if hasattr(m, "portrait"):
+            return m.portrait
+        who = getattr(m, "speaker", 0)
+        return self.portrait_of(who) if who > 0 else None
+
+    def portrait_of(self, who, scene=None):
+        """The speaker's portrait file (@0x62e5) if it is shown now: the speaker is here and
+        nobody else visible is, or byte +6 has bit 7."""
         if who <= 0:
             return None
         n = self.vm.field(1, who, 6)
         names = PORTRAITS.get(self.chapter, ())
         if not 1 <= (n & 0x7F) <= len(names):
             return None
-        here = self.view_scene()[1]
+        here = (scene or self.view_scene())[1]
         if who not in here:
             return None
         others = [c for c in here if c != who and not self.vm.field(1, c, 1) & 0xF0]
@@ -2421,13 +2500,13 @@ def play_opening(eng, display, window, present_image):
 
 
 def welcome_choice(eng, display, window, present_image, view):
-    """The first start (the port's own): before anything else, Graphics (Enhanced or Classic)
-    and Music (Enhanced, Original or MIDI), each played as it is picked. Start, Return or Esc
-    keeps what is chosen and goes on. False if the window was closed."""
+    """The first start (the port's own): before anything else, Graphics (Enhanced or Classic),
+    Music (Enhanced, Original or MIDI; each played as it is picked), Warnings and Hints (on or
+    off). Start, Return or Esc keeps what is chosen and goes on. False if the window was closed."""
     import pygame
     from .title import TITLE_TUNE
     o = eng.options
-    chosen = {"graphics": o["graphics"], "music": o["music"]}
+    chosen = {k: o[k] for k in ("graphics", "music", "warnings", "hints")}
     box = eng.jukebox
     midi = bool(box and box.mt32_available())
     disabled = set() if midi else {("music", "mt32")}
@@ -2456,6 +2535,8 @@ def welcome_choice(eng, display, window, present_image, view):
                     if x <= mouse[0] < x + w and y <= mouse[1] < y + h and (key, value) not in disabled:
                         if key == "start":
                             done = True
+                        elif value == display.WELCOME_TOGGLE:
+                            chosen[key] = not chosen[key]
                         elif chosen[key] != value:
                             chosen[key] = value
                             if key == "music":
@@ -2658,7 +2739,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                 elif ev.key == pygame.K_w:
                     if not eng.stop_waiting():
                         eng.pass_time(run=True)
-                elif ev.key == pygame.K_h and not eng.messages:
+                elif ev.key == pygame.K_h and not eng.messages and eng.options["hints"]:
                     eng.hint()
                 elif ev.key in (pygame.K_i, pygame.K_TAB):
                     if eng.menu:
@@ -2695,6 +2776,6 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
     if eng.jukebox:
         eng.jukebox.close()
     pygame.quit()
-    if eng.restart_with:                              # settings > Game files: the other copy
+    if eng.restart_with:                              # settings > Game settings: the other copy
         return run(eng.restart_with, music=music, fullscreen=fullscreen, title=False)
     return 0

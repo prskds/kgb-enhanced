@@ -34,7 +34,8 @@ class Welcome(unittest.TestCase):
         d = Display(eng.game, animate=False)
         view = [3, 0, 0]
         boxes = d.welcome_layout()
-        for key in (("graphics", "classic"), ("music", "original"), ("start", None)):
+        for key in (("graphics", "classic"), ("music", "original"), ("warnings", "toggle"),
+                    ("hints", "toggle"), ("start", None)):
             x, y, w, h = boxes[key]
             at = ((x + w // 2) * 3, (y + h // 2) * 3)
             pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, pos=at, rel=(0, 0), buttons=(0, 0, 0)))
@@ -43,7 +44,15 @@ class Welcome(unittest.TestCase):
         ok = E.welcome_choice(eng, d, self.window, lambda w, img, after=None: shown.append(img), view)
         self.assertTrue(ok)
         o = E.load_options()
-        self.assertEqual((o["graphics"], o["music"], o["welcomed"]), ("classic", "original", True))
+        self.assertEqual((o["graphics"], o["music"], o["warnings"], o["hints"], o["welcomed"]),
+                         ("classic", "original", False, False, True))
+        eng = E.Engine(find_game(CONSPIRACY), 1)                 # and the game obeys them
+        eng.settings_menu()
+        titles = [t for t, _, _ in eng.menu[1]]
+        self.assertNotIn("Ask for a hint", titles)
+        self.assertIn("Game settings", titles)
+        eng._game_settings_menu()
+        self.assertEqual([t for t, _, _ in eng.menu[1]][:2], ["Warnings\tOff", "Hints\tOff"])
 
     def test_buttons_fit_and_do_not_overlap(self):
         eng = E.Engine(find_game(CONSPIRACY), 1)
@@ -52,7 +61,7 @@ class Welcome(unittest.TestCase):
         for i, r in enumerate(rects):
             self.assertTrue(pygame.Rect(0, 0, E.SCREEN_W, E.SCREEN_H).contains(r))
             self.assertEqual(r.collidelist(rects[:i] + rects[i + 1:]), -1)
-        img = d.welcome_screen(eng, {"graphics": "enhanced", "music": "enhanced"},
+        img = d.welcome_screen(eng, {"graphics": "enhanced", "music": "enhanced", "warnings": True, "hints": True},
                                {("music", "mt32")}, (150, 100))
         self.assertEqual(img.get_size(), (E.SCREEN_W, E.SCREEN_H))
 

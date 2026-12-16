@@ -458,6 +458,52 @@ class Conversations(unittest.TestCase):
         eng._travel = [room]
         eng._settle()
 
+    def test_hiding_shows_a_sign(self):
+        """Chapter 3, on deck: hiding behind the fish boxes (link 33) sets cur[0x40] (@0x464b);
+        the port shows SPRITES frame 21 over the place (centred on its zone) while it lasts,
+        in that room only."""
+        from kgb import vm as V
+        from kgb.engine import HIDING_FRAME
+        from kgb.display import Display
+        import pygame
+        eng = self.engine(3)
+        self._arrive(eng, 8)
+        self.assertEqual(eng.hiding(), 0)
+        eng.do(V.HIDE_BEHIND, V.LINK, 33)
+        self.assertEqual(eng.messages, ["You are now concealed from view."])
+        self.assertEqual(eng.hiding(), 33)
+        eng.messages.clear()
+        pygame.init()
+        d = Display(eng.game, animate=False)
+        frame = d.compose(eng, None, 1000)
+        sign = d.sprite(eng, eng.cursors, HIDING_FRAME)
+        x, y = eng.hiding_spot(*sign.get_size())
+        self.assertEqual((x, y), (280, 103))                     # the boxes: zone 266-320 x 92-139
+        shown = [(i, j) for i in range(sign.get_width()) for j in range(sign.get_height())
+                 if sign.get_at((i, j)).a]
+        self.assertTrue(shown)
+        self.assertTrue(all(frame.get_at((x + i, y + j)) == sign.get_at((i, j)) for i, j in shown))
+        self._arrive(eng, 9)                                     # somewhere else: no sign
+        self.assertEqual(eng.hiding(), 0)
+
+    def test_portrait_decided_as_the_line_is_said(self):
+        """Chapter 3, on deck (event 3): Savinkov scolds Obukov with Obukov there, so no
+        portrait; the script sets his byte +6 bit 7 only later, when he catches you (@0x2878),
+        and from then on his lines have it even with others around."""
+        import struct
+        from kgb import vm as V
+        eng = self.engine(3)
+        vm = eng.vm
+        vm.data[vm.record(1, 3) + V.CHR_ROOM] = 8
+        self._arrive(eng, 8)
+        eng.messages.clear()
+        vm.run(vm.h[0] + struct.unpack_from("<H", vm.data, vm.h[6] + 2 * 3)[0])
+        eng._settle()
+        said = [(m[:20], eng.line_portrait(m)) for m in eng.messages if m.speaker == 3]
+        self.assertEqual(said[0], ("You're somewhat late", None))
+        self.assertEqual(said[1], ("Very well. Go below.", None))
+        self.assertTrue(any(name == "SAVI" for _, name in said[2:]), said)
+
     def test_someone_changing_dissolves(self):
         """Golitsin's sister sitting down (@0x54a8: her sprite becomes 672) in front of the
         player: the standing picture dissolves into the sitting one."""
@@ -479,6 +525,21 @@ class Conversations(unittest.TestCase):
         eng._effects.clear()
         eng._observe()                                           # no change: nothing more
         self.assertEqual(eng._effects, [])
+
+    def test_a_turn_of_the_head_is_instant(self):
+        """Chapter 3, on deck: Savinkov turning between lines (@0x2462: sprite 304 -> 313) stays
+        where he is: no dissolve."""
+        import struct
+        from kgb.vm import CHR_ROOM, CHR_SPRITE
+        eng = self.engine(3)
+        vm = eng.vm
+        vm.data[vm.record(1, 3) + CHR_ROOM] = 8
+        struct.pack_into("<H", vm.data, vm.record(1, 3) + CHR_SPRITE, 304)
+        self._arrive(eng, 8)
+        eng._effects.clear()
+        struct.pack_into("<H", vm.data, vm.record(1, 3) + CHR_SPRITE, 313)
+        eng._observe()
+        self.assertEqual([e.kind for e in eng._effects], [])
 
     def test_warnings_in_golitsins_office(self):
         """Arriving the first time: someone is watching. Leaving 17 Red October Street (not
@@ -507,6 +568,15 @@ class Conversations(unittest.TestCase):
         self.assertEqual(saved["warned"], ["golitsin-matches", "golitsin-watched"])
         eng._restore(saved)
         self.assertEqual(eng.warnings.given, {"golitsin-matches", "golitsin-watched"})
+
+    def test_warnings_can_be_turned_off(self):
+        """Settings > Game settings > Warnings Off: arriving and leaving say nothing, and the
+        player goes through."""
+        eng = self.engine()
+        eng.options["warnings"] = False
+        self._arrive(eng, 49)
+        self.assertNotIn("You feel distinctly as if someone is watching you.", eng.messages)
+        self.assertEqual(eng.warnings.given, set())
 
     def test_watched_only_on_the_first_visit(self):
         """A game where the office was seen before the warning existed (an older save): no

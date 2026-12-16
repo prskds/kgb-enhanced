@@ -141,22 +141,22 @@ class Opening:
 
     @staticmethod
     def _page(lines, font):
-        """The letters of a page: {screen offset: colour} (sub_784e: x 0 = centred)."""
+        """The letters of a page: {screen offset: colour} (sub_784e: x 0 = centred). Each letter
+        moves the pen one pixel less than its width (@0x7922: width - 1, and the dec di after
+        each letter @0x794d), and the line is centred on that (@0x7928, sar @0x792d)."""
         page = {}
         for x, y, text in lines:
             glyphs = [font[ord(c) - 32] if 0 <= ord(c) - 32 < len(font) else None for c in text]
-            w = sum(g.w if g and g.pixels else 6 for g in glyphs)
-            cx = (x or 160) - w // 2
-            for g in glyphs:
+            steps = [g.w - 1 if g else 5 for g in glyphs]
+            cx = (x or 160) - sum(steps) // 2
+            for g, step in zip(glyphs, steps):
                 if g and g.pixels:
                     for yy in range(g.h):
                         for xx in range(g.w):
                             c = g.pixels[yy * g.stride + xx]
                             if c and 0 <= cx + xx < 320 and 0 <= y + yy < 200:
                                 page[(y + yy) * 320 + cx + xx] = c
-                    cx += g.w
-                else:
-                    cx += 6
+                cx += step
         return page
 
     def next_section(self, t):

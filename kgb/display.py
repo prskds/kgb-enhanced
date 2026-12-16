@@ -222,6 +222,7 @@ def _invert_rect(surf, x1, y1, x2, y2):
             surf.set_at(p, (255 - r, 255 - g, 255 - b))
 
 
+
 class Display:
     def __init__(self, game, animate=False):
         self.game = game
@@ -621,6 +622,23 @@ class Display:
             self._underlays, self._shades = kept
         self._rm_use((self._rm_snapshot(), None), *snaps)
 
+    def _new_room_rows(self, eng, e):
+        """The blind's new room, redrawn, as rows [(1x row, the same row redrawn)]: the blind
+        shows them mirrored and shifted, not in place. Made once per effect (the redraw cache
+        goes by the pictures' identity)."""
+        if "rm_rows" not in e.cache:
+            new = e.cache["new"]
+            kept = self._underlays, self._shades, self._frame
+            self._underlays, self._shades, self._frame = [], [], new
+            self._under_scene(eng, e.to)
+            big = pygame.transform.scale(new, (SCREEN_W * 4, SCREEN_H * 4))
+            self.draw_remaster(big, new, 4, 0, 0)
+            self._underlays, self._shades, self._frame = kept
+            e.cache["rm_rows"] = [(new.subsurface((0, r, SCREEN_W, 1)).copy(),
+                                   big.subsurface((0, r * 4, SCREEN_W * 4, 4)).copy())
+                                  for r in range(VIEW_H)]
+        return e.cache["rm_rows"]
+
     @staticmethod
     def _spans_mask(spans):
         """A full-screen mask of row pieces [(y, x, w)]."""
@@ -803,29 +821,50 @@ class Display:
                 window.blit(part, (ox + box.x * k, oy + box.y * k))
 
     # ---- the port's first start: the music and the look, chosen before anything plays ----
+    WELCOME_TOGGLE = "toggle"                          # a button that turns its setting on and off
     WELCOME_ROWS = (
-        ("Graphics", "graphics", (("Enhanced", "enhanced", "sharper text, the pictures redrawn"),
-                                  ("Classic", "classic", "the look of the original"))),
-        ("Music", "music", (("Enhanced", "enhanced", "the AdLib music in stereo, fuller"),
-                            ("Original", "original", "the AdLib card as it sounded"),
-                            ("MIDI", "mt32", "the Roland MT-32 music, to a MIDI device"))))
-    WELCOME_START = (130, 160, 60, 14)
+        ("Graphics", (("Enhanced", "graphics", "enhanced", "sharper text, the pictures redrawn"),
+                      ("Classic", "graphics", "classic", "the look of the original"))),
+        ("Music", (("Enhanced", "music", "enhanced", "the AdLib music in stereo, fuller"),
+                   ("Original", "music", "original", "the AdLib card as it sounded"),
+                   ("MIDI", "music", "mt32", "the Roland MT-32 music, to a MIDI device"))),
+        ("Help", (("Warnings", "warnings", WELCOME_TOGGLE, None),
+                  ("Hints", "hints", WELCOME_TOGGLE, None))))
+    WELCOME_ROW_Y, WELCOME_ROW_STEP = 62, 39          # the first row's buttons, and row to row
+    WELCOME_START = (130, 178, 60, 14)
 
     def welcome_layout(self):
         """{(key, value): (x, y, w, h)} of the first start's buttons, and ("start", None)."""
         out = {("start", None): self.WELCOME_START}
-        y = 72
-        for _, key, opts in self.WELCOME_ROWS:
+        y = self.WELCOME_ROW_Y
+        for _, buttons in self.WELCOME_ROWS:
             w = 62
-            x = (SCREEN_W - len(opts) * w - (len(opts) - 1) * 6) // 2
-            for _, value, _ in opts:
+            x = (SCREEN_W - len(buttons) * w - (len(buttons) - 1) * 6) // 2
+            for _, key, value, _ in buttons:
                 out[(key, value)] = (x, y, w, 14)
                 x += w + 6
-            y += 44
+            y += self.WELCOME_ROW_STEP
         return out
 
+    def welcome_about(self, buttons, chosen):
+        """The line under a row: what its choice means."""
+        if buttons[0][2] == self.WELCOME_TOGGLE:      # Help: warnings and hints, each on or off
+            warn, hints = chosen.get("warnings"), chosen.get("hints")
+            if warn and hints:
+                return "a nudge before a fatal mistake; hints on H"
+            if warn:
+                return "a nudge before a fatal mistake; no hints"
+            if hints:
+                return "hints on H; no warnings"
+            return "as in the original: you are on your own"
+        about = next((a for _, k, v, a in buttons if chosen.get(k) == v), "")
+        if buttons[0][1] == "graphics" and about == buttons[0][3] and not self._patches():
+            about = "sharper text, a few touches of its own"   # no redraws in this copy
+        return about
+
     def welcome_screen(self, eng, chosen, disabled, mouse):
-        """The first start: Graphics and Music, each a row of buttons (the one chosen in red,
+        """The first start: Graphics, Music and Help (warnings, hints: each button on or off),
+        each a row of buttons (the one chosen in red,
         a line saying what it is under them), then Start. `chosen` {key: value}; `disabled`:
         (key, value) that cannot be picked here (MIDI with no MIDI device)."""
         from .engine import CURSOR_ARROW
@@ -836,7 +875,7 @@ class Display:
             self._cursor_layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
         out = pygame.Surface((SCREEN_W, SCREEN_H))
         out.fill(SAVES_BG)
-        bx, by, bw, bh = 34, 26, SCREEN_W - 68, 156
+        bx, by, bw, bh = 34, 20, SCREEN_W - 68, 178
         self.title_bar(out, "Welcome", bx, by - 15, bw, 16)
         pygame.draw.rect(out, PANEL, (bx, by, bw, bh))
         pygame.draw.rect(out, PANEL_EDGE, (bx, by, bw, bh), 1)
@@ -844,17 +883,18 @@ class Display:
 
         def centred(text, y, colour=PANEL_TEXT):
             self.small.draw(out, text, (SCREEN_W - self.small.width(text)) // 2, y, colour)
-        centred("Choose how the game looks and sounds.", by + 6)
-        centred("Both can be changed later in the settings.", by + 16)
+        centred("Choose how the game looks, sounds and helps you.", by + 5)
+        centred("All of it can be changed later in the settings.", by + 14)
         boxes = self.welcome_layout()
         over = next((k for k, (x, y, w, h) in boxes.items()
                      if mouse and x <= mouse[0] < x + w and y <= mouse[1] < y + h), None)
-        y = 72
-        for label, key, opts in self.WELCOME_ROWS:
-            centred(label, y - 11, TITLE_BAR)
-            for text, value, about in opts:
+        y = self.WELCOME_ROW_Y
+        for label, buttons in self.WELCOME_ROWS:
+            centred(label, y - 10, TITLE_BAR)
+            for text, key, value, _ in buttons:
                 x, yy, w, h = boxes[(key, value)]
-                on, off = chosen.get(key) == value, (key, value) in disabled
+                on = bool(chosen.get(key)) if value == self.WELCOME_TOGGLE else chosen.get(key) == value
+                off = (key, value) in disabled
                 pygame.draw.rect(out, TITLE_BAR if on else PANEL_HOT if over == (key, value) and not off
                                  else PANEL_LIGHT, (x, yy, w, h))
                 pygame.draw.rect(out, BUTTON_RED if over == (key, value) and not off else PANEL_EDGE,
@@ -862,11 +902,8 @@ class Display:
                 colour = TITLE_TEXT if on else PANEL_LINE if off else PANEL_TEXT
                 for dx in (self._bold_steps() if on else (0,)):
                     self.small.draw(out, text, x + (w - self.small.width(text)) // 2 + dx, yy + 4, colour)
-            about = next((a for t, v, a in opts if v == chosen.get(key)), "")
-            if about == self.WELCOME_ROWS[0][2][0][2] and not self._patches():
-                about = "sharper text, a few touches of its own"   # no redraws in this copy
-            centred(about, y + 18, NOTE_TEXT)
-            y += 44
+            centred(self.welcome_about(buttons, chosen), y + 17, NOTE_TEXT)
+            y += self.WELCOME_ROW_STEP
         x, yy, w, h = boxes[("start", None)]
         pygame.draw.rect(out, PANEL_HOT if over == ("start", None) else PANEL_LIGHT, (x, yy, w, h))
         pygame.draw.rect(out, BUTTON_RED if over == ("start", None) else PANEL_EDGE, (x, yy, w, h), 1)
@@ -973,6 +1010,13 @@ class Display:
                 self._under_inventory(eng, out)
             self._under_panel(eng)
             self.match_glow(out, eng, now)
+            if not eng.mode and eng.hiding():         # you are hidden: a sign over the place
+                from .engine import HIDING_FRAME
+                if len(eng.cursors) > HIDING_FRAME:
+                    sign = self.sprite(eng, eng.cursors, HIDING_FRAME)
+                    at = eng.hiding_spot(*sign.get_size())
+                    if at:
+                        out.blit(sign, at)
             if self._key and not (eng.messages and self._portrait_key(eng, eng.messages[0])):
                 self.portrait_screen(out, eng, self._key[0])   # replies or narration over it
             if eng.messages:
@@ -1039,7 +1083,7 @@ class Display:
 
     def _portrait_key(self, eng, msg):
         who = getattr(msg, "speaker", 0)
-        name = eng.portrait_of(who) if who > 0 else None
+        name = eng.line_portrait(msg) if who > 0 else None
         return (who, eng.view_scene()[0]) if name and self.portrait(name) else None
 
     def _still_talking(self, eng):
@@ -1352,8 +1396,14 @@ class Display:
             for y, src in enumerate(rows):
                 if src is not None:
                     out.blit(new, (0, y), (0, src, SCREEN_W, 1))
+            self._fx_rows = rows                      # (for the tests)
+            if self.__dict__.get("_rm_active"):       # the new room's rows, redrawn where they land
+                for y, src in enumerate(rows):
+                    if src is not None and src < VIEW_H:
+                        ref, hires = self._new_room_rows(eng, e)[src]
+                        self._under(ref, hires, 0, y)
             self._fx_where = (self._spans_mask((y, 0, SCREEN_W) for y, src in enumerate(rows) if src is None),
-                              self._spans_mask((y, 0, SCREEN_W) for y, src in enumerate(rows) if src == y))
+                              pygame.mask.Mask((SCREEN_W, SCREEN_H)))
             return out
         if e.kind == "diag":
             # The new room spreads from the top-left corner along a ragged front
@@ -1440,7 +1490,8 @@ class Display:
             self._shade(surf, (x, y, w, h))
             self._lines(surf, lines, SCREEN_W // 2, y + 11, RED)
             return
-        pic = self.portrait(eng.portrait_of(who)) if who > 0 and eng.portrait_of(who) else None
+        name = eng.line_portrait(msg) if who > 0 else None
+        pic = self.portrait(name) if name else None
         if pic:                                       # portrait left, text right, dark band
             lines = self.big.wrap(msg, 200)
             h = len(lines) * self.big.h + 34                  # x 105-320 from y 20 (video)
@@ -1471,7 +1522,7 @@ class Display:
     def portrait_screen(self, surf, eng, who, band=None):
         """The character's portrait over the empty room behind them (4x); with `band`, the dark
         box for their line goes in under the face, and the lips move."""
-        pic = self.portrait(eng.portrait_of(who))
+        pic = self.portrait(eng.portrait_file(who))
         buf, (bx, by, bw, bh) = eng.portrait_backdrop(who)
         room = self.rgb(eng, buf).subsurface((bx, by, bw, bh))
         surf.blit(pygame.transform.scale(room, (bw * 4, bh * 4)), (0, 0), (0, 0, SCREEN_W, VIEW_H))

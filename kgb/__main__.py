@@ -9,7 +9,7 @@ from .gamefiles import GameDir, GameNotFound, project_game_dirs
 
 
 def guess_game_dir():
-    """KGB_DIR, then the copy chosen in the settings (Game files), then the game copies in the
+    """KGB_DIR, then the copy chosen in the settings (Game settings), then the game copies in the
     project (Conspiracy, then the floppy disks, then the beta), then C:\\KGB, then cwd."""
     chosen = None
     try:

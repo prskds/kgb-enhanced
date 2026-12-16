@@ -253,8 +253,9 @@ def export(folder, games):
     return count
 
 
-def make(src, up, out=PATCH_DIR, quality=92):
-    """A patch for every picture in src that has its redrawn version (same file name) in up."""
+def make(src, up, out=PATCH_DIR):
+    """A patch for every picture in src that has its redrawn version (same file name) in up.
+    Lossless: lossy WebP broke the noisy pictures into blocks and smeared their colours."""
     import numpy as np
     from PIL import Image
     os.makedirs(out, exist_ok=True)
@@ -275,7 +276,6 @@ def make(src, up, out=PATCH_DIR, quality=92):
         d = np.round((b - big) / 2) + 128
         clipped += int(((d < 0) | (d > 255)).sum())
         Image.fromarray(d.clip(0, 255).astype(np.uint8), mode).save(
-            os.path.join(out, key + ".webp"), quality=quality, alpha_quality=100, method=6,
-            exact=True)
+            os.path.join(out, key + ".webp"), lossless=True, quality=100, method=6, exact=True)
         made += 1
     return made, clipped
