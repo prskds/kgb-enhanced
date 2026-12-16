@@ -65,80 +65,14 @@ rooms' shade tables (translucent and dithered parts) are drawn opaque.
 
 ## Use
 
-You need Python 3.8 or later (developed on 3.13). One-time setup, from this folder (installs `pygame` and
-makes `py -3 -m kgb` work from any folder):
+Needs Python 3.8 or later (developed on 3.13). Once, from this folder:
 
 ```
 py -3 -m pip install -e .
 ```
 
-Then:
-
-```
-py -3 -m kgb play                   # the game (or double-click run_game.bat)
-py -3 -m kgb play --chapter 4 --room 3 --debug
-py -3 -m kgb play --no-music
-py -3 -m kgb play --window          # in a window instead of full screen (this run only)
-py -3 -m kgb play --no-title        # skip the logo, the KGB title and the credits
-```
-
-The very first start asks a few things before anything plays: the graphics (Enhanced or Classic),
-the music (Enhanced, Original or MIDI; each tune plays as you pick it), and whether you want the port's
-warnings and hints (both on unless you say otherwise). All can be changed later in the settings.
-
-A new game opens as the original does: Cryo's animated logo (LOGO.HNM, which the original's `logo`
-program played first), the Virgin logo, the 1992 KGB title (KGB.SEK) to BUROKRAT, and the credits. The
-credits then start over and keep going, with the music, until you click or press a key. A
-click or a key fades quickly to the next part (the title and its credits are one part); Esc fades out and skips the rest. The game then fades in, full
-screen, the picture 960x600 and centred on a dimmed backdrop of the game's own faces (or black: settings >
-Graphics > Background). Esc when nothing is open asks you to press Esc again to quit.
-
-The settings button (bottom left) opens the port's own menu: ask for a hint, save and load (a full-screen
-list, no limit on the number of saved games; each shows its number, the place, the chapter and the game's
-clock, when it was saved, and a small picture of the room; "New save" makes a new one, a click on a save
-saves over it), **Game settings** (warnings and hints, each on or off; the release playing and its folder;
-with more than one copy, picking another restarts the game with it), **Graphics** (display: windowed or full screen; resolution: 960x600 up to the
-largest whole multiple of 320x200 your screen holds; mode: Enhanced, the default, adds the port's own
-touches: at 960x600 and up the menu text is drawn at your screen's resolution, bolder and engraved,
-the narration with a thinner dark edge, and the red line above the panel has a block shadow; or Classic, the original look; background: textured
-or black; kept in
-`saves/options.json`), music, backtrack, restart, quit. The mouse wheel scrolls menus; a click
-outside a menu closes it. **Hints** (also the H key; they can be turned off) are the port's own, written for it and the same in
-all three releases: the port looks at where you are, what you carry and how far the chapter has got, and
-shows the hint that fits as red narration. Asking again for the same hint says more, up to a plain
-answer. They are listed by `py -3 -m kgb hints` and kept in one table in `kgb/hints.py`; chapter 1 is
-covered step by step, chapters 2 to 4 at their main turning points.
-
-**Warnings** are the port's own one-time nudges, so that missing something easy to overlook does not leave
-you in a game that can no longer be won: for example "You stop, suddenly feeling as though you forgot
-something." when you leave Golitsin's building without the matches, after his sister's visit (you stop;
-the next try goes through). They can be turned off in settings > Game settings.
-They are listed by `py -3 -m kgb warnings` and kept in one table in `kgb/warnings.py`, where each is an
-entry to add or remove. Saved games remember which were given.
-
-**Redrawn pictures** (Enhanced graphics, 640x400 and up; settings > Graphics > Redrawn pictures):
-the rooms, the portraits (every talking frame) and the full-screen pictures are shown redrawn at four
-times the detail, sharper and cleaner. This is still being tested and adjusted: the patches are not in
-the repo yet, and without them the option is not offered (Enhanced graphics then means sharper text).
-The repo will never hold pictures for this, only patches in `remaster/`: each is the difference between
-a redrawn picture and the original enlarged, filed under a fingerprint of the original, so it is useless
-without your own game copy. The game adds the two at startup; characters, text and menus are drawn over
-them as before. Making patches needs the upscaling
-tools (not shipped): `py -3 -m kgb remaster export DIR` writes every picture as the game draws it,
-and `py -3 -m kgb remaster make SRC UP` turns the redrawn versions into patches.
-
-**Rewind** (the button under the clock, or Backspace) looks back over the chapter, as in the original:
-the button splits into back and forward halves (also the arrow keys or the mouse wheel) that step through
-the lines said and the rooms seen, with the clock as it was; any other click, a right click or Esc comes
-back to the present. The port adds **Continue from here**: on a moment where the game was waiting for
-you, it plays on from there after you confirm, and everything after it is undone. The history starts
-with each chapter and is kept in saved games, but you can only continue from moments since the game
-was loaded (`kgb/rewind.py`).
-
-**Where the game files go:** copy your game folder (the one with `KGBPRG.EXE` or `CSPPRG.EXE` and
-`CHAP1.PAC`) into this folder, under any name; `conspiracy`, `kgb_disk` and `kgb_beta` are the usual ones
-and git ignores them. You don't need to know which release you have: the game works it out from the files.
-Three releases are supported:
+**Game files:** copy your game folder (the one with `KGBPRG.EXE` or `CSPPRG.EXE`) into this folder under
+any name; `conspiracy`, `kgb_disk` and `kgb_beta` are ignored by git. The release is detected from the files:
 
 | Release | Recognised by | Chapters |
 |---|---|---|
@@ -146,22 +80,47 @@ Three releases are supported:
 | KGB on floppy disks | `KGBPRG.EXE` and `CHAP4.PAC` | 1-4, English |
 | KGB, the beta | `KGBPRG.EXE` without chapter 4 | 1-3, English and French |
 
-With more than one copy present, Conspiracy is played first, then the floppy release, then the beta; settings >
-Game settings shows which one is playing and switches. A saved game loads only in the
-release that made it: each release lays out the game's memory its own way. You can
-also pass a folder (`py -3 -m kgb play D:\games\KGB`), set `KGB_DIR`, or use `C:\KGB`. `py -3 -m kgb info`
-shows which folder and release were picked.
+With several copies, Conspiracy is played first, then the floppy release, then the beta; settings > Game
+settings switches. A saved game loads only in the release that made it. You can also pass a folder
+(`py -3 -m kgb play D:\games\KGB`), set `KGB_DIR`, or use `C:\KGB`; `py -3 -m kgb info` shows what was picked.
 
-**Playing:** the pointer shows what a left click does on the thing under it (Look, Talk, Go, Use, …), and the
-red line above the panel spells it out ("Talk to Belov."). Right click opens the verb square to choose the
-pointer's verb yourself; Smart Pointer goes back to the automatic one. The panel buttons, left to right:
-settings (save, load, restart, quit), map, the inventory (click again to return to the room), the hourglass
-(the clock runs, about a game minute a second, until you click or something happens; W does the same) and the clock, whose
-colon blinks. In the inventory, take an item in hand and use it on Rukov, or go back
-to the room and use it on someone; click the inventory again to put it away.
+**Run:**
 
-Keys: I or Tab opens the inventory, W waits, Esc goes back (twice to quit), F1 outlines the clickable zones,
-PgUp/PgDn step through rooms and C held with 1-4 starts that chapter from its beginning (debugging aids).
+```
+py -3 -m kgb play                   # or double-click run_game.bat
+py -3 -m kgb play --window          # in a window (this run only)
+py -3 -m kgb play --no-title        # skip the logos, the title and the credits
+py -3 -m kgb play --no-music
+py -3 -m kgb play --chapter 4 --room 3 --debug
+```
+
+The first start asks for the graphics, the music, and the warnings and hints. In the opening, a click or
+a key skips to the next part; Esc skips all of it.
+
+**Playing:** the pointer shows what a left click does, and the red line above the panel spells it out
+("Talk to Belov."). Right click opens the verb square. The panel, left to right: settings, map,
+inventory, hourglass (let time pass) and the clock, with Rewind under it.
+
+Keys: I or Tab inventory, W wait, H hint, Backspace rewind, Esc back (twice to quit), F1 shows the
+clickable zones. For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts that chapter.
+
+**Settings:** save and load (any number of saves, each with a picture of the room), Game settings
+(warnings, hints, release), Graphics (window or full screen; size from 960x600 up to what your screen
+holds; Classic or Enhanced; textured or black background), music, backtrack (when the game offers
+it), restart the chapter, a new game, quit. They are kept in `saves/options.json`.
+
+**The port's own additions**, each optional:
+
+- **Hints:** ask in the settings or press H; asking again says more, up to a plain answer. Written for
+  the port, the same in all three releases (`kgb/hints.py`; `py -3 -m kgb hints` lists them).
+- **Warnings:** a one-time nudge before a mistake that would leave the game unwinnable, such as leaving
+  Golitsin's building without the matches (`kgb/warnings.py`; `py -3 -m kgb warnings` lists them).
+- **Continue from here:** Rewind steps back through the chapter's lines and rooms, as in the original;
+  the port can also play on from an earlier moment, undoing what came after (`kgb/rewind.py`).
+- **Redrawn pictures** (Enhanced): rooms, portraits and full-screen pictures at four times the detail.
+  Still being tested, so the patches aren't in the repo yet. The repo will only ever hold patches (the
+  difference from the original, filed under its fingerprint), useless without your own copy.
+  `py -3 -m kgb remaster export DIR` and `py -3 -m kgb remaster make SRC UP` build them.
 
 ## Tools
 
