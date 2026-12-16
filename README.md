@@ -7,13 +7,27 @@ Department P of the KGB in Moscow in August 1991, investigating what first looks
 The engine reads the original game's data files and runs the original chapter scripts in a Python
 interpreter. It's written from what the files contain and from how the original program behaves: rooms,
 characters, dialogue, the clock and its events, travel between places, the verb pointer, the inventory and
-the map. The goal is to play the game on modern systems without DOSBox, the way it played in 1992.
+the map. The goal is to play the game on modern systems without DOSBox.
+
+You choose how it looks, at any whole-number size your screen holds (960x600 and up):
+
+- **Classic** is the game as it played in 1992: the original pictures and text, pixel for pixel, only
+  larger.
+- **Enhanced** keeps the same game and adds the port's own touches: the menus' text drawn at your
+  screen's resolution, bolder and easier to read, and the pictures redrawn at four times the detail,
+  sharper and cleaner (the redrawn pictures are still being tested and are not in the repo yet; see
+  below).
+
+The music can be the original AdLib sound, an enhanced AdLib in stereo, or the Roland MT-32 version through
+a MIDI device. The very first start asks which you want; all of it can be changed later in the settings.
 
 > **Unofficial project.** This is an unofficial, non-commercial reimplementation made for preservation and
 > study. It is not affiliated with, endorsed by or connected to Cryo Interactive, Virgin Games or any
 > current owner of KGB or Conspiracy. **No game files are included:** to run it you need a legally
 > obtained copy of KGB or Conspiracy. All rights to the game, its story, artwork, music and text belong
 > to their owners.
+
+In each picture, left of the white line is **Classic**, right of it **Enhanced**.
 
 | | |
 |---|---|
@@ -25,6 +39,8 @@ the map. The goal is to play the game on modern systems without DOSBox, the way 
 | The inventory: take items in hand, use them on yourself or others | Travelling across Moscow |
 
 ![At Golitsin's](docs/images/militiaman.png)
+
+At Golitsin's building: a portrait, the original on the left, redrawn on the right
 
 ## Status
 

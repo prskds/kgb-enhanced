@@ -1018,7 +1018,7 @@ class Display:
                     if at:
                         out.blit(sign, at)
             if self._key and not (eng.messages and self._portrait_key(eng, eng.messages[0])):
-                self.portrait_screen(out, eng, self._key[0])   # replies or narration over it
+                self.portrait_screen(out, eng, self._key[0], name=self._key[2])   # replies or narration
             if eng.messages:
                 self.message(out, eng, eng.messages[0])
             elif eng.rewind is not None:
@@ -1084,7 +1084,7 @@ class Display:
     def _portrait_key(self, eng, msg):
         who = getattr(msg, "speaker", 0)
         name = eng.line_portrait(msg) if who > 0 else None
-        return (who, eng.view_scene()[0]) if name and self.portrait(name) else None
+        return (who, eng.view_scene()[0], name) if name and self.portrait(name) else None
 
     def _still_talking(self, eng):
         """The portrait on screen while its character is still being talked to (their replies
@@ -1495,7 +1495,7 @@ class Display:
         if pic:                                       # portrait left, text right, dark band
             lines = self.big.wrap(msg, 200)
             h = len(lines) * self.big.h + 34                  # x 105-320 from y 20 (video)
-            self.portrait_screen(surf, eng, who, band=(105, 20, SCREEN_W - 105, h))
+            self.portrait_screen(surf, eng, who, band=(105, 20, SCREEN_W - 105, h), name=name)
             self._lines(surf, lines, (105 + SCREEN_W) // 2, 20 + 17, WHITE)
             return
         # No portrait: a dark band from the speaker's side across the view (y 21-99 for one
@@ -1519,10 +1519,14 @@ class Display:
         self._shade(surf, (x1, y, x2 - x1, h))
         self._lines(surf, lines, cx, y + (h - len(lines) * self.big.h) // 2, WHITE)
 
-    def portrait_screen(self, surf, eng, who, band=None):
+    def portrait_screen(self, surf, eng, who, band=None, name=None):
         """The character's portrait over the empty room behind them (4x); with `band`, the dark
-        box for their line goes in under the face, and the lips move."""
-        pic = self.portrait(eng.portrait_file(who))
+        box for their line goes in under the face, and the lips move. `name`: the portrait
+        decided when the line was said (the character's data may have changed since: telling
+        Golitsin's sister to sit down does); otherwise the one they have now."""
+        pic = self.portrait(name or eng.portrait_file(who))
+        if pic is None:
+            return
         buf, (bx, by, bw, bh) = eng.portrait_backdrop(who)
         room = self.rgb(eng, buf).subsurface((bx, by, bw, bh))
         surf.blit(pygame.transform.scale(room, (bw * 4, bh * 4)), (0, 0), (0, 0, SCREEN_W, VIEW_H))

@@ -504,6 +504,34 @@ class Conversations(unittest.TestCase):
         self.assertEqual(said[1], ("Very well. Go below.", None))
         self.assertTrue(any(name == "SAVI" for _, name in said[2:]), said)
 
+    def test_portrait_kept_when_the_speaker_changes(self):
+        """Golitsin's sister: her line is decided with her portrait, then the script changes
+        her before it is drawn (telling her to sit down). The line keeps the portrait it was
+        said with, and drawing it (also in the zoom to the portrait) must not fail."""
+        import os
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        import pygame
+        from kgb.engine import Message
+        from kgb.display import Display
+        from kgb.vm import CHR_ROOM
+        pygame.init()
+        pygame.display.set_mode((1, 1))
+        eng = self.engine()
+        vm = eng.vm
+        vm.data[vm.record(1, 1) + CHR_ROOM] = 49
+        self._arrive(eng, 49)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng._add(Message("Please, sit down.", 1))
+        name = eng.line_portrait(eng.messages[0])
+        self.assertIsNotNone(name)
+        vm.data[vm.record(1, 1) + 6] = 0                         # her portrait byte, changed
+        self.assertIsNone(eng.portrait_file(1))
+        d = Display(eng.game, animate=False)
+        for t in (0, 100, 400, 2000):                            # the zoom in, then the line
+            d.compose(eng, None, t)
+        self.assertEqual(eng.line_portrait(eng.messages[0]), name)
+
     def test_someone_changing_dissolves(self):
         """Golitsin's sister sitting down (@0x54a8: her sprite becomes 672) in front of the
         player: the standing picture dissolves into the sitting one."""
