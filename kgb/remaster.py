@@ -6,18 +6,23 @@ the redrawn picture and the original enlarged 4 times, filed under a fingerprint
 original's pixels (`fingerprint`). Without the player's copy a patch is noise; with it, the game
 adds the two back together at startup (Remaster.hires).
 
-Patches live in `remaster/<fingerprint>.webp` (WebP, RGB or RGBA; each channel holds half the
-difference + 128, so differences up to 255 fit: a portrait's new soft outline where the original
-was transparent). Making them (developers only, needs numpy and Pillow):
+Patches live in `remaster/`, filed under the fingerprint:
+  <fingerprint>.jpg   the colour difference + 128 (JPEG, quality 95, full colour resolution)
+  <fingerprint>.png   for pictures with transparency: half the difference in transparency + 128
+                      (greyscale, lossless; differences up to 255 fit: a portrait's new soft
+                      outline where the original was transparent)
+Making and changing them (developers; numpy and Pillow; tools/remaster/README.md):
 
   py -3 -m kgb remaster export DIR      the pictures of every game copy found, at 1x, into DIR
-  (upscale DIR into another folder with the same file names, outside the game)
-  py -3 -m kgb remaster make SRC UP     the patches from those pairs, into remaster/
+  python tools/remaster/redraw.py DIR UP   redraw them (needs ComfyUI and its models)
+  py -3 -m kgb remaster unpack UP       or: the redrawn pictures from the patches, to edit
+  py -3 -m kgb remaster make DIR UP     the patches from those pairs, into remaster/
 """
 import hashlib
 import os
 
-PATCH_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "remaster")
+from . import ROOT
+PATCH_DIR = os.path.join(ROOT, "remaster")
 SCALE = 4
 
 
@@ -25,7 +30,7 @@ def have_patches(folder=PATCH_DIR):
     """The remaster's patches are here (a clone of the repo has none: the pictures stay the
     originals, and the settings do not offer them)."""
     try:
-        return any(n.endswith(".webp") for n in os.listdir(folder))
+        return any(n.endswith(".jpg") for n in os.listdir(folder))
     except OSError:
         return False
 
@@ -39,24 +44,31 @@ def fingerprint(surf):
     return h.hexdigest()[:16]
 
 
-def apply_patch(big, delta):
-    """big (the original at 4x) + 2 (delta - 128), with saturating blends: subtract where the
-    delta is below 128, add where above (each twice)."""
+_ABOVE = bytes(max(i - 128, 0) for i in range(256))
+_BELOW = bytes(max(128 - i, 0) for i in range(256))
+
+
+def apply_patch(big, rgb, alpha=None):
+    """big (the original at 4x) + (rgb - 128), and for a picture with transparency, its alpha
+    + 2 (alpha - 128) (alpha: the greyscale patch's bytes). Saturating blends: subtract where the
+    patch is below 128, add where above."""
     import pygame
-    alpha = bool(delta.get_flags() & pygame.SRCALPHA)
-    add, sub = (pygame.BLEND_RGBA_ADD, pygame.BLEND_RGBA_SUB) if alpha else \
-        (pygame.BLEND_RGB_ADD, pygame.BLEND_RGB_SUB)
-    mid = (128, 128, 128, 128) if alpha else (128, 128, 128)
-    up = delta.copy()
-    up.fill(mid, special_flags=sub)                   # max(delta - 128, 0)
-    down = pygame.Surface(delta.get_size(), delta.get_flags(), delta)
-    down.fill(mid)
-    down.blit(delta, (0, 0), special_flags=sub)       # max(128 - delta, 0)
     out = big.copy()
-    for _ in range(2):
-        out.blit(down, (0, 0), special_flags=sub)
-    for _ in range(2):
-        out.blit(up, (0, 0), special_flags=add)
+    up = rgb.copy()
+    up.fill((128, 128, 128), special_flags=pygame.BLEND_RGB_SUB)      # max(rgb - 128, 0)
+    down = pygame.Surface(rgb.get_size(), 0, rgb)
+    down.fill((128, 128, 128))
+    down.blit(rgb, (0, 0), special_flags=pygame.BLEND_RGB_SUB)        # max(128 - rgb, 0)
+    out.blit(down, (0, 0), special_flags=pygame.BLEND_RGB_SUB)
+    out.blit(up, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+    if alpha is not None:
+        n = len(alpha)
+        for table, flag in ((_BELOW, pygame.BLEND_RGBA_SUB), (_ABOVE, pygame.BLEND_RGBA_ADD)):
+            px = bytearray(4 * n)                                       # colour 0, alpha only
+            px[3::4] = alpha.translate(table)
+            a = pygame.image.frombuffer(bytes(px), rgb.get_size(), "RGBA")
+            for _ in range(2):
+                out.blit(a, (0, 0), special_flags=flag)
     return out
 
 
@@ -66,7 +78,7 @@ class Remaster:
     def __init__(self, folder=PATCH_DIR):
         self.folder = folder
         try:
-            self.keys = {n[:-5] for n in os.listdir(folder) if n.endswith(".webp")}
+            self.keys = {n[:-4] for n in os.listdir(folder) if n.endswith(".jpg")}
         except OSError:
             self.keys = set()
         self._done = {}
@@ -83,12 +95,16 @@ class Remaster:
         out = None
         if key in self.keys:
             try:
-                delta = pygame.image.load(os.path.join(self.folder, key + ".webp"))
-                alpha = bool(delta.get_flags() & pygame.SRCALPHA)
-                src = surf.convert_alpha() if alpha else surf.convert()
+                rgb = pygame.image.load(os.path.join(self.folder, key + ".jpg"))
+                apath = os.path.join(self.folder, key + ".png")
+                alpha = None
+                if os.path.exists(apath):
+                    a = pygame.image.load(apath)
+                    alpha = pygame.image.tobytes(a, "RGB")[0::3]
+                src = surf.convert_alpha() if alpha is not None else surf.convert()
                 big = pygame.transform.scale(src, (surf.get_width() * SCALE, surf.get_height() * SCALE))
-                if delta.get_size() == big.get_size():
-                    out = apply_patch(big, delta.convert_alpha() if alpha else delta.convert())
+                if rgb.get_size() == big.get_size() and (alpha is None or len(alpha) == big.get_width() * big.get_height()):
+                    out = apply_patch(big, rgb.convert(), alpha)
             except (pygame.error, OSError):
                 out = None
         self._done[key] = out
@@ -253,9 +269,31 @@ def export(folder, games):
     return count
 
 
-def make(src, up, out=PATCH_DIR):
+def unpack(folder, games, patches=PATCH_DIR):
+    """The redrawn picture of every picture that has a patch, as the game shows it, into folder
+    as <name>__<fingerprint>.png: the starting point for changing a few of them (then `make`)."""
+    import pygame
+    os.makedirs(folder, exist_ok=True)
+    rm = Remaster(patches)
+    done, count = set(), 0
+    for game in games:
+        for name, surf in pictures(game):
+            key = fingerprint(surf)
+            if key in done:
+                continue
+            done.add(key)
+            hi = rm.hires(surf, key)
+            if hi is not None:
+                pygame.image.save(hi, os.path.join(folder, "%s__%s.png" % (name, key)))
+                count += 1
+    return count
+
+
+def make(src, up, out=PATCH_DIR, quality=95):
     """A patch for every picture in src that has its redrawn version (same file name) in up.
-    Lossless: lossy WebP broke the noisy pictures into blocks and smeared their colours."""
+    JPEG with full colour resolution (4:4:4): lossy WebP halves the colour resolution, which
+    broke the noisy pictures into blocks and smeared their colours. The same pictures give the
+    same files again, so remaking all of them changes only the patches of changed pictures."""
     import numpy as np
     from PIL import Image
     os.makedirs(out, exist_ok=True)
@@ -273,9 +311,15 @@ def make(src, up, out=PATCH_DIR):
         if b.shape != big.shape:
             print("size differs, skipped:", name, b.shape, big.shape)
             continue
-        d = np.round((b - big) / 2) + 128
+        d = b[..., :3] - big[..., :3] + 128
         clipped += int(((d < 0) | (d > 255)).sum())
-        Image.fromarray(d.clip(0, 255).astype(np.uint8), mode).save(
-            os.path.join(out, key + ".webp"), lossless=True, quality=100, method=6, exact=True)
+        Image.fromarray(d.clip(0, 255).astype(np.uint8), "RGB").save(
+            os.path.join(out, key + ".jpg"), quality=quality, subsampling=0, optimize=True)
+        apath = os.path.join(out, key + ".png")
+        if alpha:
+            da = np.round((b[..., 3] - big[..., 3]) / 2) + 128
+            Image.fromarray(da.clip(0, 255).astype(np.uint8), "L").save(apath, optimize=True)
+        elif os.path.exists(apath):
+            os.remove(apath)
         made += 1
     return made, clipped

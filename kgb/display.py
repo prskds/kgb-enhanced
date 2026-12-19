@@ -390,6 +390,8 @@ class Display:
             self._prev_rm = self._rm_snapshot()       # for a mesh from this frame to the next
         if now is not None and now < eng.quit_prompt:
             self.notice(out, "Quit", "Press Esc again to quit.", None)
+        elif now is not None and getattr(eng, "port_notice", None) and now < eng.port_notice[2]:
+            self.notice(out, eng.port_notice[0], eng.port_notice[1], None)
         return out
 
     # ---- the remaster (kgb/remaster.py): redrawn pictures in place of the originals ----

@@ -8,6 +8,15 @@ from .cryo import DecodeError, decompress_a
 from .gamefiles import GameDir, GameNotFound, project_game_dirs
 
 
+def _message(title, text):
+    """A message box (Windows), for the built game, which has no console."""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x40)
+    except Exception:
+        print(text)
+
+
 def guess_game_dir():
     """KGB_DIR, then the copy chosen in the settings (Game settings), then the game copies in the
     project (Conspiracy, then the floppy disks, then the beta), then C:\\KGB, then cwd."""
@@ -150,12 +159,13 @@ def main(argv=None):
                            ("script", "write a readable listing of a chapter's script"),
                            ("warnings", "list the port's one-time warnings (kgb/warnings.py)"),
                            ("hints", "list the port's hints (kgb/hints.py)"),
-                           ("remaster", "make the remaster's patches (developers; kgb/remaster.py)")):
+                           ("remaster", "make the redrawn pictures' patches (developers; tools/remaster)")):
         sp = sub.add_parser(name, help=helptext)
         if name == "remaster":
-            sp.add_argument("action", choices=("export", "make"))
+            sp.add_argument("action", choices=("export", "unpack", "make"))
             sp.add_argument("folders", nargs="+",
-                            help="export: the folder for the 1x pictures; make: SRC UP")
+                            help="export: the folder for the 1x pictures; unpack: the folder for "
+                                 "the redrawn pictures, from the patches; make: SRC UP")
             continue
         sp.add_argument("game", nargs="?", help="game folder (containing CSPPRG.EXE or KGBPRG.EXE)")
         if name.startswith("export"):
@@ -190,7 +200,7 @@ def main(argv=None):
         return 0
     if cmd == "remaster":
         from . import remaster
-        if args.action == "export":
+        if args.action in ("export", "unpack"):
             import os
             os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
             import pygame
@@ -198,7 +208,10 @@ def main(argv=None):
             pygame.display.set_mode((1, 1))
             from . import gamefiles
             games = [gamefiles.GameDir(d) for d in gamefiles.project_game_dirs()]
-            n = remaster.export(args.folders[0], games)
+            if args.action == "export":
+                n = remaster.export(args.folders[0], games)
+            else:
+                n = remaster.unpack(args.folders[0], games)
             print("%d pictures from %d copies into %s" % (n, len(games), args.folders[0]))
         else:
             made, clipped = remaster.make(args.folders[0], args.folders[1])
@@ -207,7 +220,12 @@ def main(argv=None):
     path = getattr(args, "game", None) or guess_game_dir()
     if cmd == "play":
         if not path:
-            print("Game folder not found. Pass it as an argument, e.g.  python -m kgb play C:\\KGB")
+            if getattr(sys, "frozen", False):         # the built game: no console to print to
+                from . import ROOT
+                _message("KGB", "No copy of KGB or Conspiracy was found.\n\nCopy your game's folder "
+                         "(the one with KGBPRG.EXE or CSPPRG.EXE) into this folder:\n\n" + ROOT)
+            else:
+                print("Game folder not found. Pass it as an argument, e.g.  python -m kgb play C:\\KGB")
             return 2
         try:
             from . import engine

@@ -15,8 +15,7 @@ You choose how it looks, at any whole-number size your screen holds (960x600 and
   larger.
 - **Enhanced** keeps the same game and adds the port's own touches: the menus' text drawn at your
   screen's resolution, bolder and easier to read, and the pictures redrawn at four times the detail,
-  sharper and cleaner (the redrawn pictures are still being tested and are not in the repo yet; see
-  below).
+  sharper and cleaner.
 
 The music can be the original AdLib sound, an enhanced AdLib in stereo, or the Roland MT-32 version through
 a MIDI device. The very first start asks which you want; all of it can be changed later in the settings.
@@ -102,7 +101,9 @@ a key skips to the next part; Esc skips all of it.
 inventory, hourglass (let time pass) and the clock, with Rewind under it.
 
 Keys: I or Tab inventory, W wait, H hint, Backspace rewind, Esc back (twice to quit), F1 shows the
-clickable zones. For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts that chapter.
+clickable zones. Ctrl+R starts and stops a recording of the picture and the music, saved as an MP4
+in `recordings/` (needs `ffmpeg.exe` in an `ffmpeg/` folder or on the PATH; MIDI music is not
+recorded). For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts that chapter.
 
 **Settings:** save and load (any number of saves, each with a picture of the room), Game settings
 (warnings, hints, release), Graphics (window or full screen; size from 960x600 up to what your screen
@@ -117,10 +118,10 @@ it), restart the chapter, a new game, quit. They are kept in `saves/options.json
   Golitsin's building without the matches (`kgb/warnings.py`; `py -3 -m kgb warnings` lists them).
 - **Continue from here:** Rewind steps back through the chapter's lines and rooms, as in the original;
   the port can also play on from an earlier moment, undoing what came after (`kgb/rewind.py`).
-- **Redrawn pictures** (Enhanced): rooms, portraits and full-screen pictures at four times the detail.
-  Still being tested, so the patches aren't in the repo yet. The repo will only ever hold patches (the
-  difference from the original, filed under its fingerprint), useless without your own copy.
-  `py -3 -m kgb remaster export DIR` and `py -3 -m kgb remaster make SRC UP` build them.
+- **Redrawn pictures** (Enhanced): rooms, characters, portraits and full-screen pictures at four times
+  the detail. The repo holds no pictures, only patches in `remaster/` (the difference from the original,
+  filed under its fingerprint), useless without your own copy. The tools that make them, and how to
+  change a picture, are in [`tools/remaster`](tools/remaster/README.md).
 
 ## Tools
 
@@ -156,6 +157,7 @@ py -3 -m unittest discover -s tests -v
 - `docs/FORMATS.md`: everything learned about the file formats and the original program's behaviour
 - `tools/`: development aids for studying the original program (`unlzexe.py` unpacks it, `disasm.py`
   disassembles it into `build/`, which is kept out of version control and must not be shared)
+- `tools/remaster/`: the redraw behind the redrawn pictures; `remaster/`: its patches
 
 ## License
 

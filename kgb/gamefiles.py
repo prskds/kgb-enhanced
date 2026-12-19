@@ -15,7 +15,7 @@ from .text import PhraseBook
 
 SCREEN_W, SCREEN_H = 320, 200
 
-PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from . import ROOT as PROJECT_DIR
 
 PROGRAMS = ("CSPPRG.EXE", "KGBPRG.EXE")   # Conspiracy first: it is the complete game
 

@@ -69,7 +69,8 @@ PORTRAITS = {
 }
 # Panel buttons (hit table DS 0x4, handler @0x03aa): settings (verb 32 on the room: the script's
 # menu), map, the middle slot (inventory / back to the room / put the item away), hourglass.
-SAVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "saves")
+from . import ROOT
+SAVE_DIR = os.path.join(ROOT, "saves")
 # The port's settings (settings menu > Graphics): full screen or a window, the picture's size
 # (a whole multiple of 320 x 200) and the background around it. Only the original sharp pixels
 # for now (an upscaled set may come later).
@@ -309,6 +310,7 @@ class Engine(Hooks):
         self._backtrack = None            # the game kept by cur[0x34] (see backtrack_point)
         self.saves_view = None            # the full-screen list of saved games, when open
         self.quit_prompt = 0              # until when (ms) "Press Esc again to quit" shows
+        self.port_notice = None           # (title, text, until ms): e.g. where a recording went
         self.restart_with = None          # settings > Game settings: the copy to start again with
         self._wait_line = None            # the wait's own line ("You wait…"): the clock runs under it
         self.waiting, self._tick_ms = False, 0.0   # the hourglass: the clock runs (tick)
@@ -2611,6 +2613,8 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         return win
 
     fade = [None]                 # (start ms, True: in from black / False: out to black)
+    rec = [None]                  # the recording running (Ctrl+R; kgb/record.py)
+    finishing = []                # recordings stopped, their files still being made
 
     def present(window, mouse):
         now = None if screenshot else pygame.time.get_ticks()
@@ -2649,7 +2653,42 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         window.blit(img, (ox, oy))
         if after:
             after(window)
+        if rec[0]:
+            rec[0].frame(window.subsurface((ox, oy) + size))
+            r = max(3, 3 * k)                         # a red dot while recording (not recorded)
+            pygame.draw.circle(window, (220, 30, 30), (ox + size[0] - 2 * r, oy + 2 * r), r)
         pygame.display.flip()
+
+    def toggle_recording():
+        """Ctrl+R: start recording the picture and the music, or stop and save it."""
+        from .record import Recorder, find_ffmpeg
+        now = pygame.time.get_ticks()
+        if rec[0]:
+            finishing.append((rec[0], rec[0].stop()))
+            rec[0] = None
+            eng.port_notice = ("Recording", "Saving the video...", now + 60000)
+            return
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            eng.port_notice = ("Recording", "Needs ffmpeg in the ffmpeg folder.", now + 4000)
+            return
+        k = view[0]
+        try:
+            rec[0] = Recorder(ffmpeg, (SCREEN_W * k, SCREEN_H * k), eng.jukebox)
+        except OSError:
+            eng.port_notice = ("Recording", "ffmpeg would not start.", now + 4000)
+            return
+        eng.port_notice = None
+
+    def recordings_done():
+        """A notice once a stopped recording's file is made."""
+        for item in finishing[:]:
+            r, thread = item
+            if not thread.is_alive():
+                finishing.remove(item)
+                text = "Saved: recordings\\" + os.path.basename(r.path) if not r.error else \
+                    "Could not save the video."
+                eng.port_notice = ("Recording", text, pygame.time.get_ticks() + 5000)
 
     if screenshot:
         window = pygame.display.set_mode((SCREEN_W * SCALE, SCREEN_H * SCALE))
@@ -2719,7 +2758,9 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             elif ev.type == pygame.MOUSEWHEEL:
                 eng.scroll(-ev.y)                     # wheel down scrolls a menu down
             elif ev.type == pygame.KEYDOWN:
-                if ev.key == pygame.K_ESCAPE:
+                if ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
+                    toggle_recording()
+                elif ev.key == pygame.K_ESCAPE:
                     now = pygame.time.get_ticks()
                     if eng.quit_prompt and now < eng.quit_prompt:
                         eng.finished = True           # Esc again: quit
@@ -2767,12 +2808,17 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         if eng.options_changed:                       # settings > Graphics
             eng.options_changed = False
             window = open_window()
-        pygame.display.set_caption(eng.caption(mouse))
+        pygame.display.set_caption(("[REC]  " if rec[0] else "") + eng.caption(mouse))
+        recordings_done()
         if eng.jukebox:
             eng.jukebox.update()
         eng.tick(clock.get_time())                    # a wait running on the clock
         present(window, mouse)
         clock.tick(60)
+    if rec[0]:                                        # quitting while recording: keep it
+        finishing.append((rec[0], rec[0].stop()))
+    for _, thread in finishing:
+        thread.join()
     if eng.jukebox:
         eng.jukebox.close()
     pygame.quit()

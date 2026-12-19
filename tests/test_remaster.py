@@ -22,20 +22,24 @@ def setUpModule():
 
 class Patches(unittest.TestCase):
     def _patch(self, one, redrawn, folder, alpha=False):
-        """What `make` writes, done with pygame: half of (redrawn - one at 4x) + 128 per channel."""
+        """What `make` writes, done with pygame: (redrawn - one at 4x) + 128 for the colours (as
+        a PNG named .jpg: pygame loads by content, and lossless keeps the test exact), and for
+        transparency half the difference + 128 in a greyscale .png."""
         w, h = redrawn.get_size()
-        flags = pygame.SRCALPHA if alpha else 0
-        delta = pygame.Surface((w, h), flags, 32)
+        rgb = pygame.Surface((w, h))
+        grey = pygame.Surface((w, h), depth=8)
+        grey.set_palette([(i, i, i) for i in range(256)])
         for y in range(h):
             for x in range(w):
                 a = one.get_at((x // 4, y // 4))
                 b = redrawn.get_at((x, y))
-                n = 4 if alpha else 3
-                c = [max(0, min(255, round((b[i] - a[i]) / 2) + 128)) for i in range(n)]
-                delta.set_at((x, y), tuple(c) + (() if alpha else (255,)))
-        path = os.path.join(folder, fingerprint(one) + ".png")
-        pygame.image.save(delta, path)
-        os.replace(path, path[:-4] + ".webp")     # pygame loads by content: a PNG is fine here
+                rgb.set_at((x, y), tuple(max(0, min(255, b[i] - a[i] + 128)) for i in range(3)))
+                grey.set_at((x, y), max(0, min(255, round((b[3] - a[3]) / 2) + 128)))
+        key = fingerprint(one)
+        pygame.image.save(rgb, os.path.join(folder, key + ".png"))
+        os.replace(os.path.join(folder, key + ".png"), os.path.join(folder, key + ".jpg"))
+        if alpha:
+            pygame.image.save(grey, os.path.join(folder, key + ".png"))
 
     def test_patch_gives_back_the_redraw(self):
         one = pygame.Surface((3, 2))
@@ -52,8 +56,30 @@ class Patches(unittest.TestCase):
         for y in range(8):
             for x in range(12):
                 a, b, o = redrawn.get_at((x, y)), out.get_at((x, y)), one.get_at((x // 4, y // 4))
-                for i in range(3):                                   # within one step
-                    self.assertLessEqual(abs(a[i] - b[i]), 1, (x, y, i))
+                for i in range(3):                       # exact, but where the difference didn't fit
+                    if abs(a[i] - o[i]) <= 127:
+                        self.assertEqual(a[i], b[i], (x, y, i))
+
+    def test_patch_with_transparency(self):
+        one = pygame.Surface((2, 2), pygame.SRCALPHA)
+        one.fill((0, 0, 0, 0))
+        one.set_at((0, 0), (200, 50, 50, 255))
+        one.set_at((1, 1), (20, 220, 90, 255))
+        redrawn = pygame.Surface((8, 8), pygame.SRCALPHA)
+        for y in range(8):
+            for x in range(8):
+                o = one.get_at((x // 4, y // 4))
+                redrawn.set_at((x, y), (max(0, o[0] - x), min(255, o[1] + y), o[2], (x * 37 + y * 11) % 256))
+        with tempfile.TemporaryDirectory() as tmp:
+            self._patch(one, redrawn, tmp, alpha=True)
+            out = Remaster(tmp).hires(one)
+        self.assertTrue(out.get_flags() & pygame.SRCALPHA)
+        for y in range(8):
+            for x in range(8):
+                a, b = redrawn.get_at((x, y)), out.get_at((x, y))
+                self.assertLessEqual(abs(a[3] - b[3]), 1, (x, y))          # alpha: within one step
+                if a[3]:
+                    self.assertEqual(tuple(a)[:3], tuple(b)[:3], (x, y))
 
     def test_no_patch_no_picture(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -16,6 +16,7 @@ import array
 import multiprocessing
 import queue
 import threading
+import time
 
 from .adlib import RATE, TUNES, Tune
 from .cryo import decompress_a
@@ -108,6 +109,8 @@ class Music:
         self._stop = None
         self._channel = None
         self._lock = threading.Lock()     # the feeder and stop() both touch the channel
+        self._segs = []                   # (start, pcm): the chunk playing and the one queued
+        self._taps = []                   # recordings told of each chunk (kgb/record.Track)
         self.format = None                # (frequency, size, channels) the mixer plays
         try:
             import pygame
@@ -198,6 +201,10 @@ class Music:
             self._stop = None
             if self._channel:
                 self._channel.stop()
+            now = time.perf_counter()
+            for tap in self._taps:
+                tap.stop(now)
+            self._segs = []
         if self._proc:
             self._proc.terminate()
             self._chunks.cancel_join_thread()
@@ -230,11 +237,34 @@ class Music:
                     return
                 if ch.get_busy():
                     ch.queue(sound)
+                    self._segs = self._segs[-1:] + [(None, pcm)]
+                    for tap in self._taps:
+                        tap.queue(pcm)
                 else:
                     if not first:
                         self.underruns += 1       # the channel ran dry mid-tune: a gap
                     ch.play(sound)
+                    now = time.perf_counter()
+                    self._segs = [(now, pcm)]
+                    for tap in self._taps:
+                        tap.play(pcm, now)
             first = False
+
+    def attach(self, tap):
+        """Tell `tap` (kgb/record.Track) of every chunk played from now, starting with the one
+        playing and the one queued."""
+        with self._lock:
+            for start, pcm in self._segs:
+                if start is None:
+                    tap.queue(pcm)
+                else:
+                    tap.play(pcm, start)
+            self._taps.append(tap)
+
+    def detach(self, tap):
+        with self._lock:
+            if tap in self._taps:
+                self._taps.remove(tap)
 
     def update(self):
         """Called each frame: when a tune has played to its end, start the next one."""
