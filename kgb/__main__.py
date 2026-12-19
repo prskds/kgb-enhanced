@@ -184,6 +184,9 @@ def main(argv=None):
             sp.add_argument("--window", action="store_true", help="play in a window, not full screen")
             sp.add_argument("--no-title", action="store_true",
                             help="start without the logo, the title and the credits")
+            sp.add_argument("--record", action="store_true",
+                            help="record from the very start into recordings/ (Ctrl+R or quitting "
+                                 "stops it; needs ffmpeg)")
     args = p.parse_args(argv)
     cmd = args.cmd or "play"
     if cmd == "warnings":
@@ -236,7 +239,8 @@ def main(argv=None):
                           getattr(args, "debug", False), getattr(args, "screenshot", None),
                           music=not getattr(args, "no_music", False),
                           fullscreen=False if getattr(args, "window", False) else None,
-                          title=not getattr(args, "no_title", False))
+                          title=not getattr(args, "no_title", False),
+                          record=getattr(args, "record", False))
     if cmd == "view":
         try:
             from . import viewer

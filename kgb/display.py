@@ -241,6 +241,7 @@ class Display:
         if name not in self._portraits:
             try:
                 self._portraits[name] = Portrait(self.game.read(name + ".SQX"), self.game.ui_palette())
+                self._patches().family(self._portraits[name].talking)   # frames relative to 00
             except Exception:
                 self._portraits[name] = None          # e.g. FANT (chapter 4) has no file
         return self._portraits[name]
@@ -311,16 +312,7 @@ class Display:
         cy = by + bh // 2
         pygame.draw.polygon(out, TITLE_TEXT, [(bx + 3, cy), (bx + 10, cy - 5), (bx + 10, cy + 5)])
         if kind == "save":                            # "New save": a beige button in the bar
-            nx, ny, nw, nh = SAVES_NEW
-            over = mouse is not None and nx <= mouse[0] < nx + nw and ny <= mouse[1] < ny + nh
-            pygame.draw.rect(out, PANEL_HOT if over else PANEL, SAVES_NEW)
-            pygame.draw.line(out, PANEL_LIGHT, (nx, ny), (nx + nw - 1, ny))
-            pygame.draw.line(out, PANEL_LINE, (nx, ny + nh - 1), (nx + nw - 1, ny + nh - 1))
-            pygame.draw.rect(out, BUTTON_RED if over else PANEL_EDGE, SAVES_NEW, 1)
-            label = "New save"
-            for dx in (0, 1):
-                self.small.draw(out, label, nx + (nw - self.small.width(label)) // 2 + dx, ny + 2,
-                                BUTTON_RED if over else PANEL_TEXT)
+            self._small_button(out, SAVES_NEW, "New save", mouse)
         hot = eng.saves_at(*mouse) if mouse else None
         rows = eng.saves_rows()
         if not rows:
@@ -333,14 +325,22 @@ class Display:
             pygame.draw.line(out, PANEL_LINE, (x, y + h - 1), (x + w - 1, y + h - 1))
             pygame.draw.line(out, PANEL_LINE, (x + w - 1, y), (x + w - 1, y + h - 1))
             head, place, chapter, when = eng.saves_text(slot)
-            colour = BUTTON_RED if hot == (x, y, w, h) else PANEL_TEXT
+            buttons = eng.saves_buttons(slot, (x, y, w, h))
+            on_button = mouse is not None and any(bx <= mouse[0] < bx + bw and by <= mouse[1] < by + bh
+                                                  for _, _, (bx, by, bw, bh) in buttons)
+            colour = BUTTON_RED if hot == (x, y, w, h) and not on_button else PANEL_TEXT
             if kind == "load" and not eng.save_fits(eng.save_info.get(slot, {})):
                 colour = PANEL_LINE                   # another release's save: greyed
             for dx in (0, 1):                         # the save's number, in bold
                 self.small.draw(out, head, x + 6 + dx, y + 3, colour)
             self.small.draw(out, place, x + 6, y + 13, colour)
             self.small.draw(out, chapter, x + 6, y + 22, colour)
-            self.small.draw(out, when, x + 6, y + 31, PANEL_LINE if colour == PANEL_TEXT else colour)
+            if eng.saves_view.get("confirm") == slot:     # the question, over the date
+                when = "Delete %s?" % head
+            self.small.draw(out, when, x + 6, y + 31, PANEL_LINE if colour == PANEL_TEXT and not
+                            eng.saves_view.get("confirm") == slot else BUTTON_RED)
+            for _, label, rect in buttons:
+                self._small_button(out, rect, label, mouse)
             tx, ty = x + w - THUMB_W - 3, y + (h - THUMB_H) // 2
             pygame.draw.rect(out, PANEL_EDGE, (tx - 1, ty - 1, THUMB_W + 2, THUMB_H + 2), 1)
             thumb = self._thumb(eng, slot)
@@ -357,6 +357,18 @@ class Display:
         if mouse is not None:
             self.cursor(out, eng, mouse)
         return out
+
+    def _small_button(self, out, rect, label, mouse):
+        """A small beige button (New save, a row's Delete), red under the pointer."""
+        nx, ny, nw, nh = rect
+        over = mouse is not None and nx <= mouse[0] < nx + nw and ny <= mouse[1] < ny + nh
+        pygame.draw.rect(out, PANEL_HOT if over else PANEL, rect)
+        pygame.draw.line(out, PANEL_LIGHT, (nx, ny), (nx + nw - 1, ny))
+        pygame.draw.line(out, PANEL_LINE, (nx, ny + nh - 1), (nx + nw - 1, ny + nh - 1))
+        pygame.draw.rect(out, BUTTON_RED if over else PANEL_EDGE, rect, 1)
+        for dx in (0, 1):
+            self.small.draw(out, label, nx + (nw - self.small.width(label)) // 2 + dx, ny + 2,
+                            BUTTON_RED if over else PANEL_TEXT)
 
     def _thumb(self, eng, slot):
         if slot is None:

@@ -9,7 +9,7 @@ it. `py -3 -m kgb warnings` lists them. An entry says:
     when     ("enter", room): on arriving in the room
              ("leave", room): on trying to go through a door out of the room; the player
              stops (the move does not happen), and the next try goes through
-             ("leave", room, link): the same, through that door only
+             ("leave", room, link): the same, through that door only (or a tuple of doors)
     first    True: on arriving only if the player has not been in the room before
     only     names of conditions (CONDITIONS below) that must all hold for it to be given
     unless   names of conditions that make it unnecessary: while one holds, nothing is said
@@ -57,6 +57,12 @@ WARNINGS = [
          text="It would be irresponsible to leave drugs where anyone can find them!",
          note="Leaving the club toilet with the cocaine taken from the trash can but not "
               "flushed away."),
+    dict(id="kursk-clipboard", chapter=1, when=("leave", 14, (35, 38)), unless=["has-clipboard"],
+         needs=[("room", 14, "office"), ("room", 34, "office"), ("item", 36, "the clipboard"),
+                ("link", 35, "the door"), ("link", 38, "the door"), ("link", 45, "the stairs")],
+         text="You pause before exiting, distinctly feeling as though you have overlooked something.",
+         note="Leaving the store room next to the beer bar (to the bar or the street, not up the "
+              "stairs) while the clipboard is still in the bar office's cupboard upstairs."),
 ]
 
 PASSAGES = (0x10, 0x3C)                 # link types one walks out through: doors and stairs
@@ -65,6 +71,7 @@ MATCHES = 28
 GOLITSIN_OFFICE = 49
 SISTER = 1                              # Golitsin's sister
 COCAINE, VERTO, TRASHCAN, TOILET = 6, 58, 65, 33
+CLIPBOARD, BAR_OFFICE = 36, 34          # the clipboard, in the bar office's left cupboard
 BEDROOM, BEDROOM_DOLLARS = 41, 104      # the bedroom, and its container holding the 60 dollars
 FOUND_MONEY = 3                         # the item that is money found, before it is taken
 
@@ -72,6 +79,12 @@ FOUND_MONEY = 3                         # the item that is money found, before i
 def _has_matches(vm):
     """The matches have left Golitsin's office (taken, or moved by the script)."""
     return vm.field(3, MATCHES, V.ITEM_OWNER) == V.CARRIED or vm.field(3, MATCHES, V.ITEM_ROOM) != 49
+
+
+def _has_clipboard(vm):
+    """The clipboard has left the bar office (taken, or moved by the script)."""
+    return vm.field(3, CLIPBOARD, V.ITEM_OWNER) == V.CARRIED or \
+        vm.field(3, CLIPBOARD, V.ITEM_ROOM) != BAR_OFFICE
 
 
 def _has_bedroom_dollars(vm):
@@ -112,7 +125,7 @@ def _cocaine_found(vm):
             and vm.field(3, COCAINE, V.ITEM_LINK) != TRASHCAN)
 
 
-CONDITIONS = {"has-matches": _has_matches, "has-bedroom-dollars": _has_bedroom_dollars,
+CONDITIONS = {"has-matches": _has_matches, "has-clipboard": _has_clipboard, "has-bedroom-dollars": _has_bedroom_dollars,
               "office-seen": _office_seen, "sister-gone": _sister_gone,
               "cocaine-unflushed": _cocaine_unflushed,
               "cocaine-found": _cocaine_found}
@@ -124,7 +137,9 @@ def describe(w):
     where = ("on first entering" if w.get("first") else "on entering") if kind == "enter" \
         else "on leaving"
     name = next((n for k, r, n in w.get("needs", []) if k == "room" and r == room), "")
-    door = (" by link %d" % w["when"][2]) if len(w["when"]) > 2 else ""
+    doors = w["when"][2] if len(w["when"]) > 2 else ()
+    doors = doors if isinstance(doors, tuple) else (doors,)
+    door = (" by link " + " or ".join("%d" % d for d in doors)) if doors else ""
     only = (", only if " + ", ".join(w["only"])) if w.get("only") else ""
     unless = (", unless " + ", ".join(w["unless"])) if w.get("unless") else ""
     return "%s  (chapter %d, %s room %d%s%s%s%s)\n    \"%s\"\n    %s" % (
@@ -195,7 +210,10 @@ class Warnings:
             return None                                   # locked: the player goes nowhere
         for w in self.active:
             when = w["when"]
-            if when[:2] == ("leave", room) and (len(when) < 3 or when[2] == link) and self._due(w):
+            doors = when[2] if len(when) > 2 else None
+            if when[:2] == ("leave", room) and (doors is None or link in
+                                                (doors if isinstance(doors, tuple) else (doors,))) \
+                    and self._due(w):
                 self.given.add(w["id"])
                 return w["text"]
         return None

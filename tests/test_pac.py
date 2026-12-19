@@ -646,6 +646,26 @@ class Conversations(unittest.TestCase):
         eng2.go_through(76)
         self.assertNotIn("vanya-dollars", eng2.warnings.given)
 
+    def test_warning_leaving_the_store_room_without_the_clipboard(self):
+        from kgb import vm as V
+        text = "You pause before exiting, distinctly feeling as though you have overlooked something."
+        eng = self.engine()
+        self._arrive(eng, 14)
+        eng.go_through(45)                                       # up the stairs: no warning
+        self.assertNotIn("kursk-clipboard", eng.warnings.given)
+        self._arrive(eng, 14)
+        eng.go_through(38)                                       # out to the bar
+        self.assertEqual(eng.messages[-1], text)
+        self.assertEqual(eng.vm.room, 14)                        # stopped once
+        eng.messages.clear()
+        eng.go_through(38)                                       # the next try goes through
+        self.assertNotIn(text, eng.messages)
+        eng2 = self.engine()                                     # with the clipboard taken
+        self._arrive(eng2, 14)
+        eng2.vm.data[eng2.vm.record(3, 36) + V.ITEM_OWNER] = V.CARRIED
+        eng2.go_through(35)
+        self.assertNotIn("kursk-clipboard", eng2.warnings.given)
+
     def _cocaine(self, eng, room=0, link=0, owner=0):
         from kgb import vm as V
         r = eng.vm.record(3, 6)
@@ -1035,7 +1055,7 @@ class SettingsMenu(unittest.TestCase):
         self.pick("Graphics")
         self.assertEqual(eng.menu[0], "Graphics")
         from kgb.remaster import have_patches
-        self.assertEqual(self.texts(), ["Display\tFull screen", "Resolution\t960 x 600",
+        self.assertEqual(self.texts(), ["Display\tFull screen", "Resolution\tAutomatic (1600 x 1000)",
                                        "Mode\tEnhanced", "Background\tTextured"] +
                          (["Redrawn pictures\tOn"] if have_patches() else []))   # none in a clone
         self.pick("Display")
@@ -1045,7 +1065,7 @@ class SettingsMenu(unittest.TestCase):
         self.assertEqual(self.texts()[0], "Display\tWindowed")
         eng.screen_size = (1920, 1080)                           # a window: 1280 x 800 at most
         self.pick("Resolution")
-        self.assertEqual(self.texts(), ["\x01960 x 600 (default)", "1280 x 800"])
+        self.assertEqual(self.texts(), ["\x01Automatic (1280 x 800) (default)", "960 x 600", "1280 x 800"])
         self.pick("1280")
         self.assertEqual(eng.options["scale"], 4)
         self.assertEqual(self.texts()[1], "Resolution\t1280 x 800")
@@ -1199,6 +1219,37 @@ class SettingsMenu(unittest.TestCase):
         self.assertEqual(eng.saves_rows()[0][0], first)
         eng.back()                                               # Esc: back to the settings
         self.assertEqual((eng.saves_view, eng.menu[0]), (None, "Settings"))
+
+    def test_a_save_is_deleted_after_asking(self):
+        from kgb.engine import SAVES_NEW
+        eng = self.eng
+        for _ in range(2):
+            eng.settings_menu()
+            self.pick("Save game")
+            eng.click(SAVES_NEW[0] + 5, SAVES_NEW[1] + 5)
+        eng.settings_menu()
+        self.pick("Load game")
+        slot, rect = eng.saves_rows()[0]
+        self.assertEqual(slot, 2)
+
+        def press(name):
+            bx, by, bw, bh = next(r for n, _, r in eng.saves_buttons(slot, rect) if n == name)
+            eng.click(bx + 2, by + 2)
+        press("delete")                                          # it asks first
+        self.assertEqual(eng.saves_view["confirm"], 2)
+        press("no")                                              # Keep
+        self.assertNotIn("confirm", eng.saves_view)
+        self.assertEqual(eng.save_slots(), [1, 2])
+        press("delete")
+        eng.click(rect[0] + 5, rect[1] + 5)                      # elsewhere on the row: no, too
+        self.assertNotIn("confirm", eng.saves_view)
+        self.assertIsNotNone(eng.saves_view)                     # and nothing was loaded
+        press("delete")
+        press("yes")
+        self.assertEqual(eng.save_slots(), [1])
+        self.assertEqual([s for s, _ in eng.saves_rows()], [1])
+        gone = os.listdir(os.path.join(self.tmp.name, "deleted"))   # kept aside, not erased
+        self.assertTrue(len(gone) == 1 and gone[0].endswith("KGBPY2.SAV"))
 
     def test_saves_stay_with_their_release(self):
         eng = self.eng

@@ -14,8 +14,8 @@ You choose how it looks, at any whole-number size your screen holds (960x600 and
 - **Classic** is the game as it played in 1992: the original pictures and text, pixel for pixel, only
   larger.
 - **Enhanced** keeps the same game and adds the port's own touches: the menus' text drawn at your
-  screen's resolution, bolder and easier to read, and the pictures redrawn at four times the detail,
-  sharper and cleaner.
+  screen's resolution, bolder and easier to read, and (with the redrawn pictures, a separate download)
+  the pictures redrawn at four times the detail, sharper and cleaner.
 
 The music can be the original AdLib sound, an enhanced AdLib in stereo, or the Roland MT-32 version through
 a MIDI device. The very first start asks which you want; all of it can be changed later in the settings.
@@ -41,6 +41,40 @@ In each picture, left of the white line is **Classic**, right of it **Enhanced**
 
 At Golitsin's building: a portrait, the original on the left, redrawn on the right
 
+## How to play
+
+You need your own copy of KGB or Conspiracy: the folder with `KGBPRG.EXE` or `CSPPRG.EXE` in it. Any of
+the three releases works: Conspiracy (CD), KGB on floppy disks, or the KGB beta.
+
+### The game (Windows)
+
+1. Download `KGB-python-...-windows.zip` from the [Releases page](https://github.com/prskds/kgb-python/releases)
+   and unzip it. You get a folder named `KGB`.
+2. Copy your game's folder into that `KGB` folder, under any name.
+3. Start `KGB.exe`.
+
+The first start asks how the game should look and sound. Both **Classic** and **Enhanced** work with just
+this download; Enhanced then means sharper menu text.
+
+### Add the redrawn pictures (optional)
+
+4. Also download `KGB-python-...-redrawn-pictures.zip` from the same page, and unzip it in the same place,
+   so that a `remaster` folder appears inside `KGB`, next to `KGB.exe`.
+5. Choose **Enhanced** on the first start, or later in the settings (the button at the bottom left):
+   Graphics > Mode: Enhanced. Graphics > Redrawn pictures is then On.
+
+| You want | Download | Choose |
+|---|---|---|
+| The game as it was in 1992 | the game zip | Classic |
+| The game with sharper text | the game zip | Enhanced |
+| The game with the redrawn pictures too | both zips, unzipped in the same place | Enhanced |
+
+### From the source code (any system with Python)
+
+The repo already holds the redrawn pictures' patches, so nothing else is needed for them. See [Use](#use)
+below: in short, `py -3 -m pip install -e .`, copy your game's folder into this folder, then
+`py -3 -m kgb play`.
+
 ## Status
 
 Chapter 1 has been played from its opening to the briefing on the morning of the second day; the rest of
@@ -64,7 +98,7 @@ rooms' shade tables (translucent and dithered parts) are drawn opaque.
 
 ## Use
 
-Needs Python 3.8 or later (developed on 3.13). Once, from this folder:
+Running from the source code. Needs Python 3.8 or later (developed on 3.13). Once, from this folder:
 
 ```
 py -3 -m pip install -e .
@@ -90,6 +124,7 @@ py -3 -m kgb play                   # or double-click run_game.bat
 py -3 -m kgb play --window          # in a window (this run only)
 py -3 -m kgb play --no-title        # skip the logos, the title and the credits
 py -3 -m kgb play --no-music
+py -3 -m kgb play --record          # record from the very start (needs ffmpeg)
 py -3 -m kgb play --chapter 4 --room 3 --debug
 ```
 
@@ -105,9 +140,9 @@ clickable zones. Ctrl+R starts and stops a recording of the picture and the musi
 in `recordings/` (needs `ffmpeg.exe` in an `ffmpeg/` folder or on the PATH; MIDI music is not
 recorded). For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts that chapter.
 
-**Settings:** save and load (any number of saves, each with a picture of the room), Game settings
+**Settings:** save, load and delete (any number of saves, each with a picture of the room), Game settings
 (warnings, hints, release), Graphics (window or full screen; size from 960x600 up to what your screen
-holds; Classic or Enhanced; textured or black background), music, backtrack (when the game offers
+holds, or Automatic: the largest for Enhanced, 960x600 for Classic; Classic or Enhanced; textured or black background), music, backtrack (when the game offers
 it), restart the chapter, a new game, quit. They are kept in `saves/options.json`.
 
 **The port's own additions**, each optional:

@@ -11,6 +11,9 @@ Patches live in `remaster/`, filed under the fingerprint:
   <fingerprint>.png   for pictures with transparency: half the difference in transparency + 128
                       (greyscale, lossless; differences up to 255 fit: a portrait's new soft
                       outline where the original was transparent)
+  talking.txt         "<frame> <frame 00>" lines: a portrait's talking frame whose patch is
+                      relative to its frame 00's redraw, moved by how the two originals differ
+                      (the frames differ only around the mouth and eyes: much smaller patches)
 Making and changing them (developers; numpy and Pillow; tools/remaster/README.md):
 
   py -3 -m kgb remaster export DIR      the pictures of every game copy found, at 1x, into DIR
@@ -72,6 +75,20 @@ def apply_patch(big, rgb, alpha=None):
     return out
 
 
+def moved(h0, big0, big):
+    """Frame 00's redraw h0 moved by how a frame differs from frame 00 (both originals at 4x,
+    RGBA): h0 - max(big0 - big, 0) + max(big - big0, 0), saturating (as `make` expects)."""
+    import pygame
+    up = big.copy()
+    up.blit(big0, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+    down = big0.copy()
+    down.blit(big, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+    out = h0.copy()
+    out.blit(down, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+    out.blit(up, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+    return out
+
+
 class Remaster:
     """The patches found in remaster/, applied on demand and kept."""
 
@@ -81,7 +98,24 @@ class Remaster:
             self.keys = {n[:-4] for n in os.listdir(folder) if n.endswith(".jpg")}
         except OSError:
             self.keys = set()
+        self.bases = {}                               # talking frame -> its frame 00
+        try:
+            with open(os.path.join(folder, "talking.txt"), encoding="ascii") as f:
+                for line in f:
+                    k = line.split()
+                    if len(k) == 2:
+                        self.bases[k[0]] = k[1]
+        except OSError:
+            pass
+        self._first = {}                              # frame's key -> (frame 00, its key)
         self._done = {}
+
+    def family(self, frames):
+        """A portrait's talking frames (1x, frame 00 first): their patches may need frame 00."""
+        if self.bases and frames:
+            k0 = fingerprint(frames[0])
+            for f in frames[1:]:
+                self._first[fingerprint(f)] = (frames[0], k0)
 
     def __bool__(self):
         return bool(self.keys)
@@ -103,6 +137,13 @@ class Remaster:
                     alpha = pygame.image.tobytes(a, "RGB")[0::3]
                 src = surf.convert_alpha() if alpha is not None else surf.convert()
                 big = pygame.transform.scale(src, (surf.get_width() * SCALE, surf.get_height() * SCALE))
+                if key in self.bases:                 # relative to frame 00's redraw
+                    first, k0 = self._first.get(key, (None, None))
+                    h0 = self.hires(first, k0) if k0 == self.bases[key] else None
+                    if h0 is None or first.get_size() != surf.get_size():
+                        raise OSError("no frame 00")
+                    big = moved(h0, pygame.transform.scale(first.convert_alpha(), big.get_size()),
+                                pygame.transform.scale(surf.convert_alpha(), big.get_size()))
                 if rgb.get_size() == big.get_size() and (alpha is None or len(alpha) == big.get_width() * big.get_height()):
                     out = apply_patch(big, rgb.convert(), alpha)
             except (pygame.error, OSError):
@@ -277,7 +318,14 @@ def unpack(folder, games, patches=PATCH_DIR):
     rm = Remaster(patches)
     done, count = set(), 0
     for game in games:
-        for name, surf in pictures(game):
+        pics = list(pictures(game))
+        faces = {}
+        for name, surf in pics:
+            if name.startswith("face_"):
+                faces.setdefault(name.rsplit("_", 1)[0], []).append(surf)
+        for frames in faces.values():
+            rm.family(frames)
+        for name, surf in pics:
             key = fingerprint(surf)
             if key in done:
                 continue
@@ -298,9 +346,9 @@ def make(src, up, out=PATCH_DIR, quality=95):
     from PIL import Image
     os.makedirs(out, exist_ok=True)
     made, clipped = 0, 0
-    for name in sorted(os.listdir(src)):
-        if "__" not in name or not os.path.exists(os.path.join(up, name)):
-            continue
+    names = [n for n in sorted(os.listdir(src)) if "__" in n and os.path.exists(os.path.join(up, n))]
+    firsts, bases = {}, {}                 # portrait -> (frame 00's 1x, its redraw as the game
+    for name in names:                     # rebuilds it); frame -> frame 00
         key = name.rsplit("__", 1)[1][:-4]
         one = Image.open(os.path.join(src, name))
         alpha = one.mode == "RGBA"
@@ -311,15 +359,32 @@ def make(src, up, out=PATCH_DIR, quality=95):
         if b.shape != big.shape:
             print("size differs, skipped:", name, b.shape, big.shape)
             continue
+        family = name.split("__")[0].rsplit("_", 1)[0] if name.startswith("face_") and alpha else None
+        first = firsts.get(family)
+        if first is not None and first[0].shape == big.shape:
+            big0, h0, k0 = first
+            big = np.clip(np.clip(h0 - np.maximum(big0 - big, 0), 0, 255) + np.maximum(big - big0, 0), 0, 255)
+            bases[key] = k0
         d = b[..., :3] - big[..., :3] + 128
         clipped += int(((d < 0) | (d > 255)).sum())
+        jpg = os.path.join(out, key + ".jpg")
         Image.fromarray(d.clip(0, 255).astype(np.uint8), "RGB").save(
-            os.path.join(out, key + ".jpg"), quality=quality, subsampling=0, optimize=True)
+            jpg, quality=quality, subsampling=0, optimize=True)
         apath = os.path.join(out, key + ".png")
         if alpha:
-            da = np.round((b[..., 3] - big[..., 3]) / 2) + 128
-            Image.fromarray(da.clip(0, 255).astype(np.uint8), "L").save(apath, optimize=True)
+            da = (np.round((b[..., 3] - big[..., 3]) / 2) + 128).clip(0, 255)
+            Image.fromarray(da.astype(np.uint8), "L").save(apath, optimize=True)
         elif os.path.exists(apath):
             os.remove(apath)
+        if family and first is None:       # frame 00: its redraw as apply_patch rebuilds it
+            got = np.asarray(Image.open(jpg).convert("RGB")).astype(np.int16)
+            h0 = big.copy()
+            h0[..., :3] = np.clip(np.clip(big[..., :3] - np.maximum(128 - got, 0), 0, 255) + np.maximum(got - 128, 0), 0, 255)
+            ga = da.astype(np.int16)
+            for step in (-np.maximum(128 - ga, 0),) * 2 + (np.maximum(ga - 128, 0),) * 2:
+                h0[..., 3] = np.clip(h0[..., 3] + step, 0, 255)
+            firsts[family] = (big, h0, key)
         made += 1
+    with open(os.path.join(out, "talking.txt"), "w", encoding="ascii", newline="\n") as f:
+        f.writelines("%s %s\n" % kv for kv in sorted(bases.items()))
     return made, clipped

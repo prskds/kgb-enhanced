@@ -48,6 +48,7 @@ THUMB_W, THUMB_H = 80, 37                                 # the room's 320 x 148
 SAVES_X, SAVES_Y, SAVES_W, SAVES_ROW_H, SAVES_GAP, SAVES_SHOWN = 8, 22, 286, 41, 3, 4
 SAVES_BACK = (8, 3, 16, 15)                               # the way back, in the title bar
 SAVES_NEW = (238, 5, 70, 11)                              # save mode: "New save", in it too
+SAVES_BUTTON_W, SAVES_BUTTON_H = 36, 11                   # a row's Delete (then Delete / Keep)
 SQUARE_FRAME = 15
 SQUARE_BUTTONS = [(24, 71, 33, 48), (24, 47, 0, 15), (48, 71, 0, 15), (72, 95, 0, 15),
                   (0, 23, 16, 32), (72, 95, 16, 32), (0, 23, 33, 48), (72, 95, 33, 48),
@@ -74,7 +75,8 @@ SAVE_DIR = os.path.join(ROOT, "saves")
 # The port's settings (settings menu > Graphics): full screen or a window, the picture's size
 # (a whole multiple of 320 x 200) and the background around it. Only the original sharp pixels
 # for now (an upscaled set may come later).
-DEFAULT_OPTIONS = {"fullscreen": True, "scale": 3, "background": "textured", "graphics": "enhanced",
+CLASSIC_SCALE = 3                 # Automatic size for Classic graphics: 960 x 600, if it fits
+DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "textured", "graphics": "enhanced",
                    "copy": "",         # copy: the game folder chosen (relative to the project)
                    "music": "enhanced",  # settings menu > Music > Sound: the AdLib tunes
                    "remaster": True,    # Enhanced: the redrawn pictures (kgb/remaster.py)
@@ -103,7 +105,7 @@ def load_options():
             o.update({k: v for k, v in saved.items() if k in o and type(v) is type(o[k])})
     except (OSError, ValueError):
         pass
-    o["scale"] = max(1, o["scale"])
+    o["scale"] = max(0, o["scale"])            # 0: Automatic (Engine.scale)
     if o["graphics"] not in GRAPHICS:
         o["graphics"] = DEFAULT_OPTIONS["graphics"]
     if o["background"] not in BACKGROUNDS:
@@ -1483,6 +1485,31 @@ class Engine(Hooks):
         return ((ax, SAVES_Y, 14, 14) if top > 0 else None,
                 (ax, bottom - 14, 14, 14) if top + SAVES_SHOWN < n else None)
 
+    def saves_buttons(self, slot, rect):
+        """A row's small buttons [(name, label, (x, y, w, h))]: Delete; once clicked, the
+        question's Delete and Keep."""
+        x, y, w, h = rect
+        bx = x + w - THUMB_W - 3 - 6 - SAVES_BUTTON_W
+        by = y + h - SAVES_BUTTON_H - 3
+        if self.saves_view.get("confirm") == slot:
+            return [("yes", "Delete", (bx - SAVES_BUTTON_W - 4, by, SAVES_BUTTON_W, SAVES_BUTTON_H)),
+                    ("no", "Keep", (bx, by, SAVES_BUTTON_W, SAVES_BUTTON_H))]
+        return [("delete", "Delete", (bx, by, SAVES_BUTTON_W, SAVES_BUTTON_H))]
+
+    def delete_save(self, slot):
+        """A saved game taken off the list: moved to saves/deleted (so it can still be got
+        back by hand), not erased."""
+        path = self.save_path(slot)
+        gone = os.path.join(SAVE_DIR, "deleted")
+        try:
+            os.makedirs(gone, exist_ok=True)
+            target = os.path.join(gone, time.strftime("%Y-%m-%d %H-%M-%S ") + os.path.basename(path))
+            os.replace(path, target)
+        except OSError:
+            return False
+        self._mark_saves()
+        return True
+
     def saves_text(self, slot):
         """The row's lines: (heading, place, chapter and the game's clock, date saved)."""
         info = self.save_info.get(slot, {})
@@ -1510,7 +1537,23 @@ class Engine(Hooks):
             if rect and rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]:
                 self.saves_view["scroll"] += step
                 return True
+        asked = self.saves_view.pop("confirm", None)
         for slot, (rx, ry, rw, rh) in self.saves_rows():
+            if not (rx <= x < rx + rw and ry <= y < ry + rh):
+                continue
+            if asked == slot:
+                self.saves_view["confirm"] = slot
+            for name, _, (bx, by, bw, bh) in self.saves_buttons(slot, (rx, ry, rw, rh)):
+                if bx <= x < bx + bw and by <= y < by + bh:
+                    self.saves_view.pop("confirm", None)
+                    if name == "delete":
+                        self.saves_view["confirm"] = slot
+                    elif name == "yes":
+                        self.delete_save(slot)
+                    return True
+            if asked == slot:                     # a click elsewhere on the question: no
+                self.saves_view.pop("confirm", None)
+                return True
             if rx <= x < rx + rw and ry <= y < ry + rh:
                 kind = self.saves_view["kind"]
                 if kind == "load" and not self.save_fits(self.save_info.get(slot, {})):
@@ -1554,7 +1597,7 @@ class Engine(Hooks):
         of its choices (the one in use marked)."""
         o = self.options
         items = [("Display\t" + ("Full screen" if o["fullscreen"] else "Windowed"), True, self._display_menu),
-                 ("Resolution\t" + self._resolution_text(o["scale"]), True, self._resolution_menu),
+                 ("Resolution\t" + self._resolution_label(o["scale"]), True, self._resolution_menu),
                  ("Mode\t" + o["graphics"].capitalize(), True, self._mode_menu),
                  ("Background\t" + o["background"].capitalize(), True, self._background_menu)]
         from .remaster import have_patches
@@ -1646,6 +1689,19 @@ class Engine(Hooks):
     def _resolution_text(self, k):
         return "%d x %d" % (SCREEN_W * k, SCREEN_H * k)
 
+    def _resolution_label(self, k):
+        return self._resolution_text(k) if k else "Automatic (%s)" % self._resolution_text(self.scale())
+
+    def scale(self):
+        """The picture's whole-number size: the one chosen, if the screen holds it; Automatic (0)
+        is the largest the screen holds for Enhanced graphics, whose redrawn pictures and text
+        gain from every step, and 960 x 600 for Classic, whose big pixels look best not too big."""
+        top = self.max_scale_for(self.options["fullscreen"])
+        k = self.options["scale"]
+        if not k:
+            k = top if self.options["graphics"] == "enhanced" else CLASSIC_SCALE
+        return max(1, min(k, top))
+
     def _choice(self, title, options, key):
         """A list of a setting's values [(text, value)]; picking one sets it and goes back up."""
         items = [((IN_USE if self.options[key] == v else "") + text, False,
@@ -1664,18 +1720,19 @@ class Engine(Hooks):
         return max(1, min(w // SCREEN_W, h // SCREEN_H))
 
     def _resolution_menu(self):
-        """From the game's default size (960 x 600) up to the largest the screen holds (smaller
-        ones too when even the default does not fit)."""
+        """Automatic (the default), then 960 x 600 up to the largest the screen holds (smaller
+        ones too when even that does not fit)."""
         top = self.max_scale_for(self.options["fullscreen"])
-        low = min(DEFAULT_OPTIONS["scale"], top)
-        opts = [(self._resolution_text(k) + (" (default)" if k == DEFAULT_OPTIONS["scale"] else ""), k)
-                for k in range(low, top + 1)]
+        low = min(CLASSIC_SCALE, top)
+        opts = [(self._resolution_label(0) + " (default)", 0)] + \
+            [(self._resolution_text(k), k) for k in range(low, top + 1)]
         self._choice("Resolution", opts, "scale")
 
     def _set_option(self, key, value):
         self.options[key] = value
         top = self.max_scale_for(self.options["fullscreen"])
-        self.options["scale"] = min(self.options["scale"], top)   # a window must fit the screen
+        if self.options["scale"]:
+            self.options["scale"] = min(self.options["scale"], top)   # a window must fit the screen
         save_options(self.options)
         self.options_changed = True
         if self._menu_stack:
@@ -2451,7 +2508,7 @@ def snapshot(eng, path, mouse=(160, 100)):
     pygame.image.save(pygame.transform.scale(img, (SCREEN_W * SCALE, SCREEN_H * SCALE)), path)
 
 
-def play_opening(eng, display, window, present_image):
+def play_opening(eng, display, window, present_image, ctrl_r=None):
     """Cryo's logo, Virgin's, the KGB title and the credits (kgb/title.py) before chapter 1. A
     click or a key fades the part on screen out quickly and goes on to the next; Esc fades out
     of all of it. False if the window was closed."""
@@ -2471,6 +2528,10 @@ def play_opening(eng, display, window, present_image):
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
                 return False
+            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
+                if ctrl_r:                            # start or stop a recording, nothing else
+                    ctrl_r()
+                continue
             if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN) and fading is None:
                 img = opening.frame(t)
                 if img is None:
@@ -2501,7 +2562,7 @@ def play_opening(eng, display, window, present_image):
         clock.tick(60)
 
 
-def welcome_choice(eng, display, window, present_image, view):
+def welcome_choice(eng, display, window, present_image, view, ctrl_r=None):
     """The first start (the port's own): before anything else, Graphics (Enhanced or Classic),
     Music (Enhanced, Original or MIDI; each played as it is picked), Warnings and Hints (on or
     off). Start, Return or Esc keeps what is chosen and goes on. False if the window was closed."""
@@ -2526,6 +2587,10 @@ def welcome_choice(eng, display, window, present_image, view):
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
                 return False
+            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
+                if ctrl_r:                            # start or stop a recording, nothing else
+                    ctrl_r()
+                continue
             if ev.type == pygame.MOUSEMOTION:
                 k, ox, oy = view
                 mouse = (min(SCREEN_W - 1, max(0, (ev.pos[0] - ox) // k)),
@@ -2571,12 +2636,13 @@ def chapter_cheat(key, c_held, chapters):
 
 
 def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=(), music=True,
-        fullscreen=None, title=True):
+        fullscreen=None, title=True, record=False):
     """Open the game as the settings say (settings menu > Graphics: full screen with the picture
     centred on a backdrop, or a window; the picture's size; the background);
     `fullscreen` overrides the first for this run. With `screenshot`, play `clicks` ((x, y),
     ("right", x, y), "wait" or "inventory"), render one frame to that PNG and exit (no window).
-    `music`: play the AdLib tunes (kgb/music.py)."""
+    `music`: play the AdLib tunes (kgb/music.py). `record`: record from the very first picture
+    (as Ctrl+R; Ctrl+R stops it, and so does quitting)."""
     if screenshot:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -2597,7 +2663,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         """The picture at the chosen size, centred (smaller only if the screen cannot hold it);
         full screen fills the rest with the backdrop."""
         w, h = window.get_size()
-        k = max(1, min(eng.options["scale"], w // SCREEN_W, h // SCREEN_H))
+        k = max(1, min(eng.scale(), w // SCREEN_W, h // SCREEN_H))
         view[:] = [k, (w - SCREEN_W * k) // 2, (h - SCREEN_H * k) // 2]
         backdrop[0] = None
         if (view[1] or view[2]) and eng.options["background"] == "textured":
@@ -2607,7 +2673,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         if eng.options["fullscreen"]:
             win = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)   # the desktop's resolution
         else:
-            k = eng.options["scale"]
+            k = eng.scale()
             win = pygame.display.set_mode((SCREEN_W * k, SCREEN_H * k))
         fit(win)
         return win
@@ -2717,21 +2783,34 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         eng.screen_size = tuple(pygame.display.get_desktop_sizes()[0])
     except Exception:
         pass
-    eng.options["scale"] = min(eng.options["scale"], eng.max_scale_for(eng.options["fullscreen"]))
+    if eng.options["scale"]:
+        eng.options["scale"] = min(eng.options["scale"], eng.max_scale_for(eng.options["fullscreen"]))
     window = open_window()
     pygame.mouse.set_visible(False)
     eng.run_clock = True                              # waits run on the clock (Engine.tick)
     if music:
         from .music import Music
         eng.jukebox = Music(eng.game, eng.options["music"])
+    if record:
+        toggle_recording()
+
+    def finish_recordings():
+        if rec[0]:                                    # quitting while recording: keep it
+            finishing.append((rec[0], rec[0].stop()))
+            rec[0] = None
+        for _, thread in finishing:
+            thread.join()
+
     if not eng.options["welcomed"]:                  # the first start: graphics and music
-        if not welcome_choice(eng, display, window, present_image, view):
+        if not welcome_choice(eng, display, window, present_image, view, toggle_recording):
+            finish_recordings()
             if eng.jukebox:
                 eng.jukebox.close()
             pygame.quit()
             return 0
     if title and eng.chapter == 1 and room is None:
-        if not play_opening(eng, display, window, present_image):
+        if not play_opening(eng, display, window, present_image, toggle_recording):
+            finish_recordings()
             if eng.jukebox:
                 eng.jukebox.close()
             pygame.quit()
@@ -2815,10 +2894,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         eng.tick(clock.get_time())                    # a wait running on the clock
         present(window, mouse)
         clock.tick(60)
-    if rec[0]:                                        # quitting while recording: keep it
-        finishing.append((rec[0], rec[0].stop()))
-    for _, thread in finishing:
-        thread.join()
+    finish_recordings()
     if eng.jukebox:
         eng.jukebox.close()
     pygame.quit()
