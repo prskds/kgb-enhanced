@@ -35,7 +35,7 @@ The chapter opening, typed sentence and all
 Rukov's first day at Department P
 
 ![The landing](docs/images/landing.png)
-The landing outside Golitsin's office
+A landing in a building on Kursk street
 
 ![Travelling](docs/images/travel.png)
 Travelling across Moscow
