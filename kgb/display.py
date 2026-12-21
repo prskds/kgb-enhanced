@@ -223,6 +223,12 @@ def _invert_rect(surf, x1, y1, x2, y2):
 
 
 
+def _over(mouse, rect):
+    """The pointer inside an (x, y, w, h) rectangle."""
+    return mouse is not None and rect[0] <= mouse[0] < rect[0] + rect[2] and \
+        rect[1] <= mouse[1] < rect[1] + rect[3]
+
+
 class Display:
     def __init__(self, game, animate=False):
         self.game = game
@@ -1061,7 +1067,11 @@ class Display:
             key = self._still_talking(eng)            # the portrait stays for the whole talk
         if now is not None:
             if key and key != self._key and self._last is not None:
-                self._zoom = {"start": now, "base": self._last.copy(), "who": key[0], "step": -1,
+                base = self._last.copy()
+                if self.__dict__.get("_last_had_box"):    # a reply picked: the squares come in
+                    room = self.rgb(eng, eng.frame())       # over the room, not the menu clicked
+                    base.blit(room, (0, 0), (0, 0, SCREEN_W, VIEW_H))
+                self._zoom = {"start": now, "base": base, "who": key[0], "step": -1,
                               "rm_base": self.__dict__.get("_prev_rm")}
             elif not key:
                 self._zoom = None
@@ -1157,6 +1167,7 @@ class Display:
             self.cursor(out, eng, mouse)
         if now is not None:
             self._last = out.copy()
+            self._last_had_box = bool(eng.choice_box())
         return out
 
     def rewind_overlay(self, out, eng, mouse):
@@ -1224,6 +1235,9 @@ class Display:
         z = z or self._zoom
         if "target" not in z:
             kept = self._underlays, self._shades, self._frame
+            ops = len(self.__dict__.get("_ops") or [])   # the target's text at screen size
+                                                         # (Enhanced) is not shown in the mesh:
+                                                         # it would flash for one frame only
             self._underlays, self._shades = [], []    # the target's own redraw layer
             if z.get("out"):
                 q = eng._queue()
@@ -1241,6 +1255,8 @@ class Display:
             z["target"] = src
             z["rm_target"] = self._rm_snapshot()
             self._underlays, self._shades, self._frame = kept
+            if self.__dict__.get("_ops"):
+                del self._ops[ops:]
         step = sum(1 for s in MESH_AT if t >= s) - 1
         if step != z["step"]:
             z["step"] = step
@@ -1437,7 +1453,13 @@ class Display:
         pygame.draw.line(surf, PANEL_LINE, (x + CHOICE_ARROW_W - 1, y + 1), (x + CHOICE_ARROW_W - 1, y + h - 2))
         pygame.draw.line(surf, PANEL_LINE, (x + w - CHOICE_ARROW_W - 1, y + 1), (x + w - CHOICE_ARROW_W - 1, y + h - 2))
         cy = y + h // 2
-        pygame.draw.rect(surf, PANEL_EDGE, (x + 3, cy - 4, 8, 8))     # the square that closes it
+        b = eng.found_buttons() if found is None else {}
+        hot = {k: r for k, r in b.items() if r and mouse is not None and
+               r[0] <= mouse[0] <= r[2] and r[1] <= mouse[1] <= r[3]}
+        pygame.draw.rect(surf, BUTTON_RED if "close" in hot else PANEL_EDGE,
+                         (x + 3, cy - 4, 8, 8))                        # the square that closes it
+        for r in hot.values():                        # the button under the pointer, outlined
+            pygame.draw.rect(surf, BUTTON_RED, (r[0], r[1], r[2] - r[0] + 1, r[3] - r[1] + 1), 1)
         pics = []
         for i, (cx, cyy), _ in eng.found_spots(f):
             n = eng.vm.get((0x7E << 8) | i)
@@ -1770,15 +1792,21 @@ class Display:
         pygame.draw.line(surf, PANEL_LINE, (x + CHOICE_ARROW_W - 1, y + 1), (x + CHOICE_ARROW_W - 1, y + h - 2))
         left = eng.choice_back()
         cy = y + h // 2
+        over = _over(mouse, left[0]) if left else False
+        mark = BUTTON_RED if over else PANEL_EDGE
         if left and left[1]:                          # the way back to the parent menu
-            pygame.draw.polygon(surf, PANEL_EDGE, [(x + 3, cy), (x + 10, cy - 7), (x + 10, cy + 7)])
+            pygame.draw.polygon(surf, mark, [(x + 3, cy), (x + 10, cy - 7), (x + 10, cy + 7)])
         elif left:                                    # top level: the square that closes it
-            pygame.draw.rect(surf, PANEL_EDGE, (x + 3, cy - 4, 8, 8))
+            pygame.draw.rect(surf, mark, (x + 3, cy - 4, 8, 8))
+        if over:
+            pygame.draw.rect(surf, BUTTON_RED, left[0], 1)
         up, down = eng.choice_arrows()
         for rect, pts in ((up, lambda ax, ay: [(ax + 5, ay + 2), (ax + 1, ay + 8), (ax + 4, ay + 8), (ax + 4, ay + 12), (ax + 7, ay + 12), (ax + 7, ay + 8), (ax + 10, ay + 8)]),
                           (down, lambda ax, ay: [(ax + 5, ay + 12), (ax + 1, ay + 6), (ax + 4, ay + 6), (ax + 4, ay + 2), (ax + 7, ay + 2), (ax + 7, ay + 6), (ax + 10, ay + 6)])):
             if rect:
                 pygame.draw.polygon(surf, ARROW_RED, pts(rect[0] + 1, rect[1]))
+                if _over(mouse, rect):
+                    pygame.draw.rect(surf, BUTTON_RED, rect, 1)
 
     def sprite(self, eng, bank, idx, shift=0):
         """A sprite-bank frame as an RGBA surface; `shift` moves its colours up the palette."""

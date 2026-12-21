@@ -77,6 +77,13 @@ class RealPacks(unittest.TestCase):
         from kgb.engine import Engine
         eng = Engine(self.game, 1, 1)
         eng.messages.clear()
+        # (the floppy opens in Kusnetsov's office, its door shut by the script until the
+        # briefing is over: try the rooms in turn for one with a way out)
+        for room in range(1, eng.pack.room_count + 1):
+            if any(eng.exit_of(z) for z in eng.room.zones):
+                break
+            eng.enter(room)
+            eng.messages.clear()
         z = next(z for z in eng.room.zones if eng.exit_of(z))
         dest = eng.exit_of(z)
         self.assertTrue(eng.click(z.x1 + 1, z.y1 + 1))
@@ -366,6 +373,17 @@ class Conversations(unittest.TestCase):
         self.assertIn("You find a clipboard.", eng.messages[0])
         self.assertEqual(eng.found["items"], [36])
         eng.messages.clear()
+        x1, y1, x2, y2 = eng.found_box()
+        from kgb.engine import CURSOR_ARROW
+        c = eng.found_buttons()["close"]
+        self.assertEqual(eng.pointer(((c[0] + c[2]) // 2, (c[1] + c[3]) // 2))[1], CURSOR_ARROW)
+        eng.click(x1 + 1, y1 + 1)                                # inside, on no item: stays up
+        self.assertIsNotNone(eng.found)
+        eng.click(x2 + 5, y1)                                    # outside the box: it closes
+        self.assertIsNone(eng.found)
+        self.assertEqual(eng.vm.field(3, 36, V.ITEM_ROOM), 24)   # the clipboard still there
+        eng.click(125, 140)
+        eng.messages.clear()
         (item, (cx, cy), _), = eng.found_spots()
         eng.click(cx, cy)                                        # taken back
         self.assertEqual(eng.vm.field(3, 36, V.ITEM_OWNER), V.CARRIED)
@@ -378,6 +396,93 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.default_verb((V.CHR, 12)), V.TALK)   # Lyonka standing
         eng.vm.set(0x2A00 | 12, 2)                             # knocked down (choice 222)
         self.assertEqual(eng.default_verb((V.CHR, 12)), V.INSPECT)
+
+    def test_the_guard_does_not_break_the_microphone(self):
+        """The port's own (chapter 2): the Department 7 guard hands back the microphone left
+        with him unbroken, and says nothing about breaking it."""
+        from kgb import vm as V
+        eng = self.engine(2, 43)
+        vm = eng.vm
+        vm.data[vm.record(3, 28) + V.ITEM_OWNER] = 11          # left with the guard
+        vm.run(0x5b86)                                         # L5b86: your belongings back
+        eng._settle()
+        self.assertEqual(eng.messages, ["The guard hands you back your belongings."])
+        self.assertEqual(vm.field(3, 28, V.ITEM_OWNER), V.CARRIED)
+        self.assertFalse(vm.data[vm.record(3, 28)] & 0x20)     # t3[28].bit2: not broken
+
+    def test_no_line_flashes_as_a_portrait_comes_in(self):
+        """Enhanced: the reply is not drawn over the squares while the portrait comes in (it
+        showed for one frame, went, then came back); they fill in over the room, not the menu."""
+        import pygame
+        from kgb import vm as V
+        from kgb.display import Display
+        pygame.init()
+        pygame.display.set_mode((320, 200))
+        eng = self.engine(1, 37)
+        eng.tail_effects.clear()
+        eng.options["graphics"] = "enhanced"
+        d = Display(eng.game, animate=False)
+        eng.display, d.hires_k = d, 3
+        eng.do(V.TALK, V.CHR, 38)                              # uncle Vanya
+        t = 1000
+        for _ in range(60):
+            d.compose(eng, (5, 190), t)
+            t += 16
+        while eng.messages and not eng.vm.choices():
+            eng.back()
+            for _ in range(40):
+                d.compose(eng, (5, 190), t)
+                t += 16
+        entry, off, _, kids = next(c for c in eng.vm.choices(next(c for c in eng.vm.choices())[0]))
+        eng.choose(entry, kids)
+        reply = str(eng.messages[0])
+        first = reply.split()[0]
+        d.compose(eng, (5, 190), t)
+        self.assertIsNotNone(d._zoom)
+        while d._zoom:
+            self.assertFalse(any(first in op[1] for op in d._ops), t)
+            t += 16
+            d.compose(eng, (5, 190), t)
+
+    def test_a_link_counts_only_in_its_rooms(self):
+        """KGBPRG 0x0681: a link's zone counts only while the current room is one of the link's
+        two rooms, as the script sets them. Outside the KGB building (chapter 2) the car is link
+        46 only while the script parks it there; the elevator answers on the floor it was sent
+        to (link[74].b)."""
+        from kgb import vm as V
+        eng = self.engine(2, 54)
+        vm = eng.vm
+        self.assertIsNone(eng.target_at(290, 140))             # no car: the basement window
+        vm.data[vm.record(4, 46) + V.LINK_A] = 54              # link[46].a = 54 (L45fe)
+        vm.data[vm.record(1, 54) + V.CHR_ROOM] = 54
+        self.assertEqual(eng.target_at(290, 140), (V.LINK, 46))
+        eng = self.engine(2, 16)
+        vm = eng.vm
+        vm.data[vm.record(4, 74) + V.LINK_B] = 51              # the elevator sent to another floor
+        self.assertNotEqual(eng.target_at(270, 80), (V.LINK, 74))
+        vm.data[vm.record(4, 74) + V.LINK_B] = 16              # choice156: here
+        self.assertEqual(eng.target_at(270, 80), (V.LINK, 74))
+
+    def test_a_carried_body_can_be_put_down(self):
+        """The port's own: carrying a body, a click on the floor (no door, no one) puts it down,
+        and so does Esc; it stays in the room."""
+        from kgb import vm as V
+        from kgb.engine import SCREEN_W, VIEW_H
+        eng = self.engine(1, 9)
+        vm = eng.vm
+        vm.data[vm.record(1, 12) + V.CHR_ROOM] = 9
+        vm.set(0x2A00 | 12, 2)                                 # Lyonka knocked down
+        floor = next((x, y) for y in range(10, VIEW_H, 4) for x in range(4, SCREEN_W, 4)
+                     if eng.zone_at(x, y) is None)
+        for put_down in (lambda: eng.click(*floor), eng.back):
+            eng.do(V.MOVE, V.CHR, 12)
+            self.assertEqual(vm.carrying, 12)
+            self.assertEqual(eng.target_at(*floor), (V.ROOM, 9))
+            self.assertEqual(eng.verb_text(eng.default_verb((V.ROOM, 9)), V.ROOM, 9),
+                             "Leave the body where it is.")
+            self.assertTrue(put_down())
+            self.assertEqual(vm.carrying, 0)
+            self.assertEqual(vm.field(1, 12, V.CHR_ROOM), 9)
 
     def test_a_passerby_who_sees_the_body_calls_the_militia(self):
         """The port's own: Lyonka's body dragged into a street where a passer-by stands. They

@@ -139,6 +139,8 @@ SLOT = (139, 165, 203, 194)        # DS 0x274: the middle slot (x 139-202, y 165
 HOURGLASS = (215, 161, 252, 198)   # panel button: let time pass
 PLAYER = 0x29                      # Rukov's character number
 STREETS = 12                       # chapter 1: rooms 1-12 are Kursk Street and its side streets
+MICROPHONE = 28                     # chapter 2's microphone, and the lines that break it (L5bb9)
+MIC_BROKEN = (2796, 2798)
 BODIES = (10, 12)                  # the barman and Lyonka: the bodies the script looks for (L3db2)
 PASSERSBY = (23, 24, 26, 27, 28)   # the street's random passers-by (event 47; not 25, whose scene
                                    # about a body is the script's own)
@@ -336,6 +338,8 @@ class Engine(Hooks):
         self.vm = Machine(Script.from_file(self.game.read("CHAP%d%s.SQX" % (chapter, self.lang))), self,
                           texts=self.text)
         self.vm.room_zones = self._zone_actions
+        self.state.data = self.vm.data                # the links' rooms as the script changes them
+                                                      # (cars parked, the elevator's floor)
         self.vm.carry = self.carry                    # kept across chapters, like KGBPRG [0x8b7]
         self.vm.data[self.vm.cur + V.CARRY] = self.carry.get(chapter, 0)   # start_chapter @0x16ad
         self.messages, self.menu_parent, self._travel = [], None, []
@@ -676,6 +680,9 @@ class Engine(Hooks):
 
     def _settle(self):
         """Follow travel requests and due events until nothing more happens."""
+        if self.__dict__.get("_mic_unbreak"):         # see _mic_spared
+            self._mic_unbreak = False
+            self.vm.data[self.vm.record(3, MICROPHONE)] &= ~0x20
         for _ in range(50):
             if self._travel:
                 dest = self._travel[-1]
@@ -992,8 +999,23 @@ class Engine(Hooks):
 
     # ---- hooks called by the script ----
     def say(self, phrase, speaker, more=False, narration=False):
+        if self._mic_spared(phrase):
+            return
         own = self.warnings.instead(phrase, self.options["warnings"])
         self._piece(own or self.text.get(phrase), more, self._who(narration))  # own: kgb/warnings.py
+
+    def _mic_spared(self, phrase):
+        """The port's own (chapter 2): the Department 7 guard, handing back what you left with
+        him, no longer breaks the microphone ("Sorry, comrade. I think I broke your
+        microphone…", or noticed at the street entrance: L5bb9). The line goes, and the broken
+        flag the script sets next (t3[28].bit2: it stops recording until repaired) is cleared
+        once the script has run (_settle)."""
+        if self.chapter != 2 or phrase not in MIC_BROKEN:
+            return False
+        if self.name(V.ITEM, MICROPHONE) != "the microphone":
+            return False                              # another copy, other numbers: leave it
+        self._mic_unbreak = True
+        return True
 
     def say_at(self, offset, speaker, more=False, narration=False):
         self._piece(self.text.at(offset), more, self._who(narration))
@@ -1109,15 +1131,26 @@ class Engine(Hooks):
     # ---- what is under the mouse ----
     def zone_at(self, x, y):
         """The front-most zone at (x, y); character zones count only while that character stands
-        there (KGBPRG 0x47e0: the zone matching the character's sprite, else its first zone)."""
+        there (KGBPRG 0x47e0: the zone matching the character's sprite, else its first zone);
+        link zones only while the link has this room at one of its ends (KGBPRG 0x0681: the car
+        outside the KGB building, chapter 2, is link 46 only while the script parks it there)."""
         here = self._present()
         for z in self.room.zones:
             if not z.contains(x, y):
                 continue
             ch = z.character
-            if ch is None or self._standing(z, here):
+            if ch is not None:
+                if self._standing(z, here):
+                    return z
+            elif z.link is None or self._link_here(z.link):
                 return z
         return None
+
+    def _link_here(self, link):
+        try:
+            return self.room.number in self.state.link_ends(link)
+        except Exception:
+            return True
 
     def _standing(self, z, here):
         c, spr = z.character
@@ -1149,6 +1182,10 @@ class Engine(Hooks):
                     return kind, n
             return None
         z = self.zone_at(x, y)
+        if z is None and self.vm.carrying and y < VIEW_H and not self.mode:
+            return V.ROOM, self.room.number           # the port's own: carrying a body, a click on
+                                                      # the floor puts it down ("Leave the body
+                                                      # where it is."), as Esc does
         if z is None and not self.vm.carrying and \
                 any(q.link is None and q.character is None for q in self.room.zones) and \
                 (self.held or self.found_items(V.ROOM, self.room.number)):
@@ -1326,12 +1363,15 @@ class Engine(Hooks):
         return None
 
     def found_click(self, x, y):
-        """A click while the box is up: an item is taken, the columns close or scroll; the rest
-        of the screen does not answer (state 3)."""
+        """A click while the box is up: an item is taken, the columns close or scroll. A click
+        outside the box closes it (the port's own: the original's state 3 ignored it)."""
         def inside(r):
             return r and r[0] <= x <= r[2] and r[1] <= y <= r[3]
         b = self.found_buttons()
-        if inside(b.get("close")):
+        box = self.found_box()
+        if box and not inside(box):
+            self.found = None
+        elif inside(b.get("close")):
             self.found = None
         elif inside(b.get("up")):
             self.found["scroll"] = max(0, self.found["scroll"] - 4)
@@ -2097,6 +2137,10 @@ class Engine(Hooks):
     def pointer(self, mouse):
         """(bank, frame, colour shift, centred) of the mouse pointer (sub_571e)."""
         if self.found_box():
+            if any(r and r[0] <= mouse[0] <= r[2] and r[1] <= mouse[1] <= r[3]
+                   for r in self.found_buttons().values()):
+                return self.cursors, CURSOR_ARROW, 0, False   # the port's own: over a button,
+                                                              # the arrow, not "TAKE"
             return self.cursors, V.TAKE, 0, True      # state 3: the word of [0x28e] = 9 everywhere
         if mouse[1] >= VIEW_H or self.saves_view or self.choice_box() or self.menu or \
                 self.rewind is not None:
@@ -2346,6 +2390,9 @@ class Engine(Hooks):
             return True
         if self.held:
             self.pocket()
+            return True
+        if self.vm.carrying:          # the port's own: put the body down where you stand
+            self.do(V.LEAVE_BODY, V.ROOM, self.room.number)
             return True
         return False
 
