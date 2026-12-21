@@ -34,20 +34,8 @@ The chapter opening, typed sentence and all
 ![Rukov's office](docs/images/office.png)
 Rukov's first day at Department P
 
-![The verb square](docs/images/verbs.png)
-Right click: choose what the pointer does
-
-![Talking to Belov](docs/images/conversation.png)
-Talking to Belov: pick what Rukov says
-
-![The inventory](docs/images/inventory.png)
-The inventory: take items in hand, use them on yourself or others
-
 ![Travelling](docs/images/travel.png)
 Travelling across Moscow
-
-![At Golitsin's](docs/images/militiaman.png)
-At Golitsin's building: a portrait
 
 ## How to play
 
