@@ -308,5 +308,27 @@ class Drawing(unittest.TestCase):
             self.assertGreater(frames, 3, kind)
 
 
+class PieceCache(unittest.TestCase):
+    def test_a_narrower_mask_is_not_served_its_piece(self):
+        """The same redraw over the same pixels, first allowed on none of them (someone's first
+        frame coming in), then on all: the second draw shows the redraw, not the empty piece
+        made for the first (Rita, coming out of the cell into Verto's flat)."""
+        from kgb.display import Display
+        d = Display(find_game(CONSPIRACY), animate=False)
+        k = 4
+        frame = pygame.Surface((320, 200))
+        frame.fill((10, 20, 30))
+        ref = frame.subsurface((40, 40, 8, 8)).copy()
+        hires = pygame.Surface((32, 32))
+        hires.fill((200, 100, 50))
+        none, every = pygame.mask.Mask((8, 8)), pygame.mask.Mask((8, 8), fill=True)
+        for allow, want in ((none, (10, 20, 30)), (every, (200, 100, 50))):
+            win = pygame.Surface((320 * k, 200 * k))
+            win.blit(pygame.transform.scale(frame, win.get_size()), (0, 0))
+            d._shades = []
+            d._underlays = [(ref, hires, (40, 40), 0, 0, allow, ref)]
+            d.draw_remaster(win, frame, k, 0, 0)
+            self.assertEqual(tuple(win.get_at((40 * k + 5, 40 * k + 5)))[:3], want)
+
 if __name__ == "__main__":
     unittest.main()

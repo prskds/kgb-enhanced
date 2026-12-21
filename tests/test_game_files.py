@@ -59,6 +59,8 @@ class CryoUnit(unittest.TestCase):
         self.assertEqual(edition_of(base | {"CSPPRG.EXE", "KGBPRG.EXE", "CHAP4.PAC"}), CONSPIRACY)
         self.assertEqual(edition_of(base | {"KGBPRG.EXE", "CHAP4.PAC"}), DISK)
         self.assertEqual(edition_of(base | {"KGBPRG.EXE"}), BETA)
+        self.assertEqual(edition_of(base | {"KGBPRG.EXE", "CHAP4.PAC", "SPRA.ANC"}), DISK)
+        self.assertEqual(edition_of(base | {"KGBPRG.EXE", "CHAP4.PAC", "SPRITES.ANC"}), BETA)  # a beta with chapter 4
         self.assertIsNone(edition_of(base))
         self.assertIsNone(edition_of({"KGBPRG.EXE"}))
 

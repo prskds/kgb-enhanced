@@ -449,7 +449,10 @@ class Machine:
                     self.hooks.say(x & 0xFFF, speaker, more, narration=bool(x & 0x1000))
                 elif x >> 13 and (x >> 8) & 0x18 == 0x18:      # a variable holding a phrase ref
                     v = self.get(x)
-                    self.mark_said(v)
+                    # The value is the phrase (low 12 bits) and the narration bit, without the
+                    # 0xC000 of a phrase reference: it is still marked as said (chapter 2: the
+                    # coded note's description, phrase 3558, is what lets Guzenko take the call).
+                    self.mark_said(0xC000 | (v & 0xFFF))
                     self.hooks.say(v & 0xFFF, speaker, more, narration=bool(v & 0x1000))
                 else:
                     self.hooks.say_var(self.get(x), more)

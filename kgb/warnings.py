@@ -11,7 +11,9 @@ it. `py -3 -m kgb warnings` lists them. An entry says:
              stops (the move does not happen), and the next try goes through
              ("leave", room, link): the same, through that door only (or a tuple of doors)
              ("say", phrase, room, link): in place of the script's own line `phrase`, said
-             in that room about that link; every time, as the line would be (not kept)
+             in that room about that link (or in that room, or anywhere: leave them off);
+             every time, as the line would be (not kept)
+    always   True: part of the story, not a nudge; the Warnings setting does not turn it off
     first    True: on arriving only if the player has not been in the room before
     only     names of conditions (CONDITIONS below) that must all hold for it to be given
     unless   names of conditions that make it unnecessary: while one holds, nothing is said
@@ -84,6 +86,12 @@ WARNINGS = [
          text="Intuition tells you to leave the meatshop as you had found it",
          note="Leaving the meat shop (by the back door: the front one stays locked) with the "
               "cold-room door's alarm still switched off at the cash desk."),
+    dict(id="rita-spared", chapter=1, when=("say", 2971, 32), only=["rita-spared"], always=True,
+         needs=[("room", 32, "stuffy room"), ("chr", 59, "man in denim"), ("chr", 60, "young lady")],
+         text="The American is trying to kill me!",
+         note="In the cell, Rita shouting for Verto: \"Hey, Verto! They're going to kill me!\" "
+              "only if you agreed to break her neck; if you said \"Let her go.\", she blames the "
+              "American alone."),
     dict(id="sytenko-frightened", chapter=1, when=("say", 2840, 24, 56),
          only=["alarm-set-off"], unless=["sytenko-done"],
          needs=[("room", 24, "landing"), ("link", 56, "the door 6")],
@@ -129,6 +137,12 @@ def _alarm_off(vm):
 def _alarm_set_off(vm):
     """The cold-room door's alarm has already gone (cur.nib[0x12].hi, set with event 33)."""
     return bool(vm.cur_byte(0x12) >> 4)
+
+
+def _rita_spared(vm):
+    """In the cell you answered "Let her go." (phrase 2969, marked as said when chosen; the
+    script only records it, as cur.bit[0x5].4, after Rita's shout)."""
+    return bool(vm.get(0xA000 | 2969))
 
 
 def _sytenko_done(vm):
@@ -183,7 +197,8 @@ def _cocaine_found(vm):
 CONDITIONS = {"has-matches": _has_matches, "has-recorder": _has_recorder,
               "has-office-things": _has_office_things,
               "alarm-off": _alarm_off, "alarm-set-off": _alarm_set_off,
-              "sytenko-done": _sytenko_done,"has-clipboard": _has_clipboard, "has-bedroom-dollars": _has_bedroom_dollars,
+              "sytenko-done": _sytenko_done, "rita-spared": _rita_spared,
+              "has-clipboard": _has_clipboard, "has-bedroom-dollars": _has_bedroom_dollars,
               "office-seen": _office_seen, "sister-gone": _sister_gone,
               "cocaine-unflushed": _cocaine_unflushed,
               "cocaine-found": _cocaine_found}
@@ -196,8 +211,9 @@ def describe(w):
         else "on leaving"
     doors = w["when"][2] if len(w["when"]) > 2 else ()
     if kind == "say":
-        where, room, doors = "instead of line %d" % room, w["when"][2], w["when"][3]
-        where += ", in"
+        where = "instead of line %d, in" % room
+        room = w["when"][2] if len(w["when"]) > 2 else 0
+        doors = w["when"][3] if len(w["when"]) > 3 else ()
     name = next((n for k, r, n in w.get("needs", []) if k == "room" and r == room), "")
     doors = doors if isinstance(doors, tuple) else (doors,)
     door = (" by link " + " or ".join("%d" % d for d in doors)) if doors else ""
@@ -261,12 +277,15 @@ class Warnings:
                 out.append(w["text"])
         return out
 
-    def instead(self, phrase):
-        """The port's own text in place of the script's line `phrase` here, or None."""
+    def instead(self, phrase, warnings=True):
+        """The port's own text in place of the script's line `phrase` here, or None. With
+        `warnings` off, only the entries that are part of the story (always=True)."""
         vm = self.eng.vm
+        here = (phrase, vm.room, vm.cur_byte(V.CUR_LINK))
         for w in self.active:
-            if w["when"][0] == "say" and w["when"][1:] == (phrase, vm.room, vm.cur_byte(V.CUR_LINK)) \
-                    and self._due(w):
+            when = w["when"]
+            if when[0] == "say" and when[1:] == here[:len(when) - 1] and \
+                    (warnings or w.get("always")) and self._due(w):
                 return w["text"]
         return None
 

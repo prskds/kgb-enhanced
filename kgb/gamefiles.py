@@ -2,8 +2,9 @@
 
 Three releases are recognised, from their files alone (the folder's name does not matter):
   CONSPIRACY  Conspiracy, the CD release (CSPPRG.EXE; chapters 1-4, several languages)
-  DISK        KGB on floppy disks (KGBPRG.EXE with chapter 4; cursors in SPRA.ANC)
-  BETA        an earlier KGB (KGBPRG.EXE, chapters 1-3, English and French; cursors in SPRITES.ANC)
+  DISK        KGB on floppy disks (KGBPRG.EXE, chapters 1-4; cursors in SPRA.ANC)
+  BETA        an earlier KGB (KGBPRG.EXE, chapters 1-3 or 1-4, English and French; cursors in
+              SPRITES.ANC alone)
 Their data files share the same formats."""
 import os
 import re
@@ -29,6 +30,12 @@ def edition_of(names):
         return None
     if "CSPPRG.EXE" in names:
         return CONSPIRACY
+    # The mouse cursors tell the two KGBPRG.EXE releases apart: SPRA.ANC on the floppy disks,
+    # SPRITES.ANC alone in the beta (a beta copy may have chapter 4 too).
+    if "SPRA.ANC" in names:
+        return DISK
+    if "SPRITES.ANC" in names:
+        return BETA
     return DISK if "CHAP4.PAC" in names else BETA
 
 

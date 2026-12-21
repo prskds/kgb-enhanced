@@ -110,8 +110,8 @@ any name; `conspiracy`, `kgb_disk` and `kgb_beta` are ignored by git. The releas
 | Release | Recognised by | Chapters |
 |---|---|---|
 | Conspiracy, the CD release | `CSPPRG.EXE` | 1-4, several languages |
-| KGB on floppy disks | `KGBPRG.EXE` and `CHAP4.PAC` | 1-4, English |
-| KGB, the beta | `KGBPRG.EXE` without chapter 4 | 1-3, English and French |
+| KGB on floppy disks | `KGBPRG.EXE` and `SPRA.ANC` | 1-4, English |
+| KGB, the beta | `KGBPRG.EXE` and `SPRITES.ANC` alone | 1-3 (or 1-4), English and French |
 
 With several copies, Conspiracy is played first, then the floppy release, then the beta; settings > Game
 settings switches. A saved game loads only in the release that made it. You can also pass a folder

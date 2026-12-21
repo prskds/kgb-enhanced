@@ -728,6 +728,83 @@ class Conversations(unittest.TestCase):
         eng.do(V.KNOCK, V.LINK, 56)
         self.assertEqual(eng.messages, ["No answer."])
 
+    def test_guzenko_takes_the_call_once_the_note_is_read(self):
+        """Chapter 2: phoning KGB Moscow for Guzenko. Until the coded note has been read, the
+        operator cannot put the call through; reading it says its text (phrase 3558, the
+        item's description held in a variable), which counts as said (flag[3558]), and then
+        Guzenko answers."""
+        from kgb import vm as V
+        eng = self.engine(2)
+        vm = eng.vm
+        r = vm.record(3, 4)                                     # the sheet of paper
+        vm.data[r + V.ITEM_OWNER], vm.data[r + V.ITEM_ROOM] = V.CARRIED, 0
+
+        def pick_any(text):
+            def find(entry=None):
+                for e, off, _, kids in vm.choices(entry):
+                    if eng._choice_text(off).startswith(text):
+                        return e, kids
+                    if kids:
+                        got = find(e)
+                        if got:
+                            return got
+            eng.choose(*find())
+
+        def call():
+            eng.messages.clear()
+            eng.do(V.USE, V.LINK, 4)                            # the phone in room 205
+            for text in ("KGB Moscow", "Comrade Guzenko"):
+                eng.messages.clear()
+                pick_any(text)
+            return [str(m) for m in eng.messages]
+        said = call()
+        self.assertNotIn("Guzenko here.", said)
+        pick_any("Captain Rukov")
+        self.assertIn("Comrade? Your call cannot be put through at this time.",
+                      [str(m) for m in eng.messages])
+        eng.mode = "inventory"
+        eng.do(V.INSPECT, V.ITEM, 4)                            # read the note
+        eng.mode = None
+        self.assertTrue(vm.get(0xA000 | 3558))
+        self.assertIn("Guzenko here.", call())
+
+    def test_the_room_can_be_drawn_while_a_chapter_intro_plays(self):
+        """A chapter's intro has no scene of its own: while it plays the view is the room it
+        leads to (talking to Guzenko at the end of chapter 1, the way back from his portrait
+        drew the room over chapter 2's intro and crashed)."""
+        from kgb.engine import Engine
+        eng = Engine(CSP, 2)
+        self.assertEqual(eng.playing(50).kind, "intro")
+        self.assertIsNotNone(eng.view_scene())
+        eng.frame()
+
+    def test_rita_blames_the_american_when_spared(self):
+        """In the cell, the man in denim asks whether to break Rita's neck. "Good idea!": she
+        shouts the script's "Hey, Verto! They're going to kill me!". "Let her go." (also after
+        "What for?"): "The American is trying to kill me!" instead, warnings on or off."""
+        from kgb import vm as V
+        both = "Hey, Verto! They're going to kill me!"
+        alone = "The American is trying to kill me!"
+        for answers, warnings, line in ((["Good idea!"], True, both),
+                                        (["Let her go."], True, alone),
+                                        (["What for?", "Let her go."], True, alone),
+                                        (["Let her go."], False, alone)):
+            eng = self.engine(1, 32)
+            eng.options["warnings"] = warnings
+            vm = eng.vm
+            vm.data[vm.record(1, 59) + V.CHR_ROOM] = 32
+            vm.data[vm.cur + V.CUR_CHR] = 59
+            vm.converse(59, 1)
+            eng._settle()
+            said = []
+            for answer in answers:
+                eng.messages.clear()
+                entry, _, _, kids = next(c for c in vm.choices() if eng._choice_text(c[1]) == answer)
+                eng.choose(entry, kids)
+                said += [str(m) for m in eng.messages]
+            self.assertIn(line, said, answers)
+            self.assertNotIn(both if line == alone else alone, said, answers)
+
     def test_warning_leaving_vanyas_without_the_dollars(self):
         import struct
         eng = self.engine()
@@ -1350,6 +1427,66 @@ class SettingsMenu(unittest.TestCase):
             eng.messages.clear()
             eng._next_chapter()
             self.assertEqual((eng.chapter, eng.vm.room), (1, room), slot)
+
+    @unittest.skipUnless(CSP, "needs Conspiracy")
+    def test_load_game_after_dying_opens_the_saves_screen(self):
+        """Frozen in the cold room, the script offers "Load game..." with the original's four
+        slots under it: the port opens its own saves screen instead, and a save loads."""
+        from kgb.engine import Engine
+        eng = Engine(CSP, 1, 17)
+        eng.options["warnings"] = False
+        eng.go_through(47)                                       # the meat shop
+        eng.save_game(1)
+        eng.go_through(46)                                       # the cold room, alarm on
+        for _ in range(12):
+            eng.messages.clear()
+            eng.pass_time()
+            if eng.vm.choices():
+                break
+        entry, _, _, kids = next(c for c in eng.vm.choices()
+                                 if eng._choice_text(c[1]).startswith("Load game"))
+        eng.messages.clear()
+        eng.choose(entry, kids)
+        self.assertEqual(eng.saves_view["kind"], "load")
+        self.assertIsNone(eng.menu_parent)
+        slot, (x, y, w, h) = eng.saves_rows()[0]
+        eng.saves_click(x + w // 2, y + h // 2)
+        self.assertIsNone(eng.saves_view)
+        self.assertEqual(eng.vm.room, 15)
+
+    @unittest.skipUnless(CSP, "needs Conspiracy")
+    def test_someone_coming_in_shows_no_outline_first(self):
+        """Enhanced: while the rectangle grows from the door, the room's redraw is the one of
+        the room without them (matched against the room with them, it left their outline)."""
+        import pygame
+        from kgb.engine import Engine, SCREEN_W, SCREEN_H
+        from kgb.display import Display
+        from kgb.remaster import have_patches
+        from kgb import vm as V
+        if not have_patches():
+            self.skipTest("no redrawn pictures")
+        k = 4
+        win = pygame.display.set_mode((SCREEN_W * k, SCREEN_H * k))
+        eng = Engine(CSP, 1, 31)
+        eng.options["graphics"] = "enhanced"
+        d = Display(eng.game)
+        d.hires_k = k
+        while eng.messages:
+            eng.back()
+        eng.tail_effects = []
+
+        def frame(now):
+            img = d.compose(eng, None, now)
+            win.blit(pygame.transform.scale(img, (SCREEN_W * k, SCREEN_H * k)), (0, 0))
+            d.draw_remaster(win, img, k, 0, 0, 1.0)
+            return pygame.image.tostring(win, "RGB")
+
+        before = frame(100)
+        eng.vm.data[eng.vm.record(1, 58) + V.CHR_ROOM] = 31     # Verto comes in
+        eng._rooms[58] = 29
+        eng._settle()
+        self.assertEqual([e.kind for e in eng._queue()], ["in"])
+        self.assertEqual(frame(1000), before)                    # nothing of him yet
 
     def test_a_save_is_deleted_after_asking(self):
         from kgb.engine import SAVES_NEW

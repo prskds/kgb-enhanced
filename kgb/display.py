@@ -390,6 +390,7 @@ class Display:
         self._clock_now = now
         self._ops, self._cursor_layer = [], None
         self._underlays, self._shades, self._frame, self._glow = [], [], None, None
+        self._row_layer = None                     # the blind's new rows, redrawn (_under_unroll)
         self._rm_active = self._remaster_on(eng)
         hires = getattr(self, "hires_k", 0) >= 2
         self.small.defer = self.big.defer = self._defer if hires else None
@@ -636,22 +637,79 @@ class Display:
             self._underlays, self._shades = kept
         self._rm_use((self._rm_snapshot(), None), *snaps)
 
-    def _new_room_rows(self, eng, e):
-        """The blind's new room, redrawn, as rows [(1x row, the same row redrawn)]: the blind
-        shows them mirrored and shifted, not in place. Made once per effect (the redraw cache
-        goes by the pictures' identity)."""
-        if "rm_rows" not in e.cache:
+    def _fx_pictures(self, eng, e):
+        """The two rooms of a wipe or a sweep (1x, RGB), made once per effect."""
+        if "pictures" not in e.cache:
+            e.cache["pictures"] = (self.rgb(eng, eng.screen_for(e.scene)),
+                                   self.rgb(eng, eng.screen_for(e.to)))
+        return e.cache["pictures"]
+
+    def _under_sweep(self, eng, e):
+        """The redraws of the two rooms of a wipe or a sweep. Each is matched against its own
+        room as still (which does not change while the front moves, so the redraw made for it
+        is kept), then shown only on the row pieces where that room is (_fx_spans)."""
+        pictures = self._fx_pictures(eng, e)
+        mine = []
+        for scene, still, spans in zip((e.scene, e.to), pictures, self._fx_spans):
+            kept, self._underlays = self._underlays, []
+            if scene and any(w > 0 for _, _, w in spans):
+                self._under_scene(eng, scene)
+            mine += [u + ((still, spans),) for u in self._underlays]
+            self._underlays = kept
+        self._underlays += mine
+
+    @staticmethod
+    def _span_rects(spans, x, y, w, h):
+        """Row pieces [(y, x, w)] cut to the box (x, y, w, h), as rectangles relative to it
+        (rows with the same piece merged)."""
+        out = []
+        for sy, sx, sw in spans:
+            if not y <= sy < y + h:
+                continue
+            x0, x1 = max(x, sx), min(x + w, sx + sw)
+            if x1 <= x0:
+                continue
+            r = (x0 - x, sy - y, x1 - x0, 1)
+            if out and out[-1][0] == r[0] and out[-1][2] == r[2] and out[-1][1] + out[-1][3] == r[1]:
+                out[-1] = (r[0], out[-1][1], r[2], out[-1][3] + 1)
+            else:
+                out.append(r)
+        return out
+
+    def _new_room_rows(self, eng, e, k):
+        """The blind's new room, redrawn at k times, as rows (k screen rows each): the blind
+        shows them mirrored and shifted, not in place. Made once per effect and size."""
+        key = "rm_rows%d" % k
+        if key not in e.cache:
             new = e.cache["new"]
-            kept = self._underlays, self._shades, self._frame
-            self._underlays, self._shades, self._frame = [], [], new
+            kept = self._underlays, self._shades, self._frame, self.__dict__.get("_row_layer")
+            self._underlays, self._shades, self._frame, self._row_layer = [], [], new, None
             self._under_scene(eng, e.to)
-            big = pygame.transform.scale(new, (SCREEN_W * 4, SCREEN_H * 4))
-            self.draw_remaster(big, new, 4, 0, 0)
-            self._underlays, self._shades, self._frame = kept
-            e.cache["rm_rows"] = [(new.subsurface((0, r, SCREEN_W, 1)).copy(),
-                                   big.subsurface((0, r * 4, SCREEN_W * 4, 4)).copy())
-                                  for r in range(VIEW_H)]
-        return e.cache["rm_rows"]
+            big = pygame.transform.scale(new, (SCREEN_W * k, SCREEN_H * k))
+            self.draw_remaster(big, new, k, 0, 0)
+            self._underlays, self._shades, self._frame, self._row_layer = kept
+            e.cache[key] = [big.subsurface((0, r * k, SCREEN_W * k, k)).copy() for r in range(VIEW_H)]
+        return e.cache[key]
+
+    def _under_unroll(self, eng, e, rows):
+        """The blind's redraws. Rows still showing the old screen: the old screen's redraws
+        (as last drawn), matched against the old screen as it was (which does not change while
+        the blind comes down, so they are kept), shown on those rows only. Rows of the new room:
+        its rows redrawn once, copied where they land (_row_layer)."""
+        old = e.cache["old"]
+        spans = [(y, 0, SCREEN_W) for y, src in enumerate(rows) if src is None]
+        snap = e.cache.get("rm_old")
+        if snap and spans:
+            us, sh = snap
+            off = len(self._shades)
+            self._shades = list(self._shades) + list(sh)
+            for u in us:
+                lo, hi = u[4] if isinstance(u[4], tuple) else (u[4], None)
+                first = (lo + off, None if hi is None else hi + off)
+                self._underlays.append(u[:4] + (first,) + tuple(u[5:7]) + ((old, spans),))
+        k = getattr(self, "hires_k", 0)
+        self._row_layer = (self._new_room_rows(eng, e, k),
+                           [(y, src) for y, src in enumerate(rows) if src is not None and src < VIEW_H])
 
     @staticmethod
     def _spans_mask(spans):
@@ -682,36 +740,64 @@ class Display:
         """After `frame` (the composed 1x frame) is on the window at k times: the redrawn
         pictures over the pixels that still show their original."""
         import zlib
-        if not self.__dict__.get("_underlays") or frame is None:
+        rows = self.__dict__.get("_row_layer")
+        if (not self.__dict__.get("_underlays") and not rows) or frame is None:
             return
         made = self.__dict__.setdefault("_rm_made", {})
         if len(made) > 96:
             made.clear()
         fw, fh = frame.get_size()
         glow = self.__dict__.get("_glow")
-        for ref, hires, (x, y), dark, first, allow, lit in self._underlays:
+        for u in self._underlays:
+            ref, hires, (x, y), dark, first, allow, lit = u[:7]
+            sweep = u[7] if len(u) > 7 else None      # (the room as still, its row pieces)
             w, h = ref.get_size()
             w, h = min(w, fw - x), min(h, fh - y)
             if w <= 0 or h <= 0:
                 continue
+            rects = None
+            if sweep:
+                rects = self._span_rects(sweep[1], x, y, w, h)
+                if not rects:
+                    continue
             lo, hi = first if isinstance(first, tuple) else (first, None)
             shades = tuple(s for s in self._shades[lo:hi]
                            if s[0][0] < x + w and s[0][1] < y + h and
                            s[0][0] + s[0][2] > x and s[0][1] + s[0][3] > y)
-            region = frame.subsurface((x, y, w, h))
+            region = (sweep[0] if sweep else frame).subsurface((x, y, w, h))
             g = glow if dark == 2 and lit is not None else None
-            key = (id(ref), id(hires), k, dark, shades, id(g[0]) if g else 0,
+            key = (id(ref), id(hires), id(allow), id(lit), k, dark, shades, id(g[0]) if g else 0,
                    zlib.crc32(pygame.image.tostring(region, "RGB")))
-            comp = made.get(key)
-            if comp is None:
+            got = made.get(key)
+            if got is None:
                 comp = self._remaster_piece(ref, hires, region, x, y, w, h, k, dark, shades,
                                             allow, lit, g)
-                made[key] = comp
+                # the key goes by id(), the which-pixels mask included (a transition narrows it
+                # frame by frame: without it, someone coming in kept the near-empty piece of
+                # the first frame, left in their original pixels); the entry keeps what it
+                # names alive, so no new object can take a freed one's id
+                made[key] = (comp, ref, hires, allow, lit, g)
+            else:
+                comp = got[0]
             if level < 1:
                 comp = comp.copy()
                 v = round(255 * max(0.0, level))
                 comp.fill((v, v, v, 255), special_flags=pygame.BLEND_RGBA_MULT)
-            window.blit(comp, (ox + x * k, oy + y * k))
+            if rects is None:
+                window.blit(comp, (ox + x * k, oy + y * k))
+            else:
+                for rx, ry, rw, rh in rects:
+                    window.blit(comp, (ox + (x + rx) * k, oy + (y + ry) * k),
+                                (rx * k, ry * k, rw * k, rh * k))
+        if rows and rows[0] and rows[0][0].get_width() == SCREEN_W * k:
+            big, where = rows
+            v = round(255 * max(0.0, level))
+            for y, src in where:
+                piece = big[src]
+                if level < 1:
+                    piece = piece.copy()
+                    piece.fill((v, v, v, 255), special_flags=pygame.BLEND_RGBA_MULT)
+                window.blit(piece, (ox, oy + y * k))
 
     def _remaster_piece(self, ref, hires, region, x, y, w, h, k, dark, shades,
                         allow=None, lit=None, glow=None):
@@ -934,11 +1020,12 @@ class Display:
                         getattr(self, "_shadow", False))
 
     def notice(self, surf, title, text, where):
-        """A small box in the settings menu's style: a title bar over one beige row. Centred
-        in the view, or in the top right corner."""
+        """A small box in the settings menu's style: a title bar over beige rows (one for each
+        line of `text`). Centred in the view, or in the top right corner."""
         from .engine import MENU_HEADER_H, CHOICE_ROW_H, VIEW_H
-        w = max(self.small.width(text), self.small.width(title)) + 24
-        h = CHOICE_ROW_H + 4
+        lines = text.split("\n")
+        w = max([self.small.width(t) for t in lines] + [self.small.width(title)]) + 24
+        h = CHOICE_ROW_H * len(lines) + 4
         if where == "top right":
             x, y = SCREEN_W - w - 4, MENU_HEADER_H + 4
         else:
@@ -947,7 +1034,19 @@ class Display:
         pygame.draw.rect(surf, PANEL, (x, y, w, h))
         pygame.draw.rect(surf, PANEL_EDGE, (x, y, w, h), 1)
         pygame.draw.line(surf, PANEL_LIGHT, (x + 1, y + 1), (x + w - 2, y + 1))
-        self.small.draw(surf, text, x + (w - self.small.width(text)) // 2, y + 4, PANEL_TEXT)
+        for i, t in enumerate(lines):
+            self.small.draw(surf, t, x + (w - self.small.width(t)) // 2, y + 4 + i * CHOICE_ROW_H,
+                            PANEL_TEXT)
+
+    BETA_TITLE = "KGB beta"
+    BETA_TEXT = "The copy of KGB you are using is a beta\nand only contains chapters 1 to 3."
+
+    def beta_screen(self, eng):
+        """The port's own notice at each start with the beta: what it holds."""
+        out = pygame.Surface((SCREEN_W, SCREEN_H))
+        out.fill((0, 0, 0))
+        self.notice(out, self.BETA_TITLE, self.BETA_TEXT, None)
+        return out
 
     def _compose(self, eng, mouse=None, now=None):
         u = self._unzoom
@@ -999,11 +1098,16 @@ class Display:
             self._last = out.copy()
             return out
         if eff:
-            self._fx_where = None
+            self._fx_where = self._fx_spans = self._fx_scenes = self._fx_unroll = None
             out = self.effect(eng, eff, now - eff.start)
             self._frame = out
-            if self._fx_where and self._rm_active:    # two rooms: each on its own part
-                self._under_rooms(eng, ((eff.scene, self._fx_where[0]), (eff.to, self._fx_where[1])))
+            if self._fx_unroll and self._rm_active:   # the blind coming down
+                self._under_unroll(eng, *self._fx_unroll)
+            elif self._fx_spans and self._rm_active:  # a wipe or a sweep: each room's redraw, as
+                self._under_sweep(eng, eff)           # still, shown on its own part
+            elif self._fx_where and self._rm_active:  # two rooms (or with and without someone):
+                a, b = self._fx_scenes or (eff.scene, eff.to)     # each on its own part
+                self._under_rooms(eng, ((a, self._fx_where[0]), (b, self._fx_where[1])))
             else:
                 for scene in (eff.scene, eff.to):     # rooms showing through the effect
                     if scene:
@@ -1411,19 +1515,16 @@ class Display:
                 if src is not None:
                     out.blit(new, (0, y), (0, src, SCREEN_W, 1))
             self._fx_rows = rows                      # (for the tests)
-            if self.__dict__.get("_rm_active"):       # the new room's rows, redrawn where they land
-                for y, src in enumerate(rows):
-                    if src is not None and src < VIEW_H:
-                        ref, hires = self._new_room_rows(eng, e)[src]
-                        self._under(ref, hires, 0, y)
+            if self.__dict__.get("_rm_active"):       # see _under_unroll
+                e.cache.setdefault("rm_old", self.__dict__.get("_prev_rm"))
+                self._fx_unroll = (e, rows)
             self._fx_where = (self._spans_mask((y, 0, SCREEN_W) for y, src in enumerate(rows) if src is None),
                               pygame.mask.Mask((SCREEN_W, SCREEN_H)))
             return out
         if e.kind == "diag":
             # The new room spreads from the top-left corner along a ragged front
             # x + 4.5 y = c (measured on a recording of the original), in 5-pixel steps.
-            a = self.rgb(eng, eng.screen_for(e.scene))
-            b = self.rgb(eng, eng.screen_for(e.to))
+            a, b = self._fx_pictures(eng, e)
             c = (SCREEN_W + 4.5 * VIEW_H + 12) * min(1.0, t / e.duration)
             out = a.copy()
             spans = []
@@ -1433,18 +1534,19 @@ class Display:
                 if w > 0:
                     out.blit(b, (0, y), (0, y, w, 1))
                 spans.append((y, w))
-            self._fx_where = (self._spans_mask((y, w, SCREEN_W - w) for y, w in spans),
-                              self._spans_mask((y, 0, w) for y, w in spans))
+            self._fx_spans = ([(y, w, SCREEN_W - w) for y, w in spans], [(y, 0, w) for y, w in spans])
+            self._fx_where = tuple(self._spans_mask(s) for s in self._fx_spans)
             return out
         if e.kind == "wipe":
-            a = self.rgb(eng, eng.screen_for(e.scene))
-            b = self.rgb(eng, eng.screen_for(e.to))
+            a, b = self._fx_pictures(eng, e)
+            a = a.copy()
             w = min(SCREEN_W, 16 * (1 + int(t * 20 / e.duration)))
             x = 0 if e.side == 0 else SCREEN_W - w
             a.blit(b, (x, 0), (x, 0, w, VIEW_H))
             ox = w if e.side == 0 else 0
-            self._fx_where = (self._spans_mask((y, ox, SCREEN_W - w) for y in range(VIEW_H)),
-                              self._spans_mask((y, x, w) for y in range(VIEW_H)))
+            self._fx_spans = ([(y, ox, SCREEN_W - w) for y in range(VIEW_H)],
+                              [(y, x, w) for y in range(VIEW_H)])
+            self._fx_where = tuple(self._spans_mask(s) for s in self._fx_spans)
             return a
         if "pixels" not in e.cache:
             room, here = e.scene
@@ -1471,9 +1573,28 @@ class Display:
             shown = 1.0 - min(1.0, t / DISSOLVE_MS)
             grow = 1.0 - (t - DISSOLVE_MS) / rect if t >= DISSOLVE_MS and rect else None
         buf = bytearray(e.cache["empty"])
-        for i in pts[:int(len(pts) * min(1.0, shown))]:
+        n = int(len(pts) * max(0.0, min(1.0, shown)))
+        for i in pts[:n]:
             buf[i] = full[i]
         out = self.rgb(eng, buf)
+        # The redraws, each on the pixels showing its scene: the character's (and the ring
+        # its redraw covers) only where it has dissolved in, the room without them elsewhere.
+        # (Matched against the scene with the character everywhere, the room's redraw left
+        # that ring out before the character was there: their outline showed.)
+        room, here = e.scene
+        rest = {c: s for c, s in here.items() if c != e.who}
+        with_who, without = (e.to, e.scene) if e.kind == "swap" else (e.scene, (room, rest))
+        m, done = e.cache.setdefault("shown_mask", [pygame.mask.Mask((SCREEN_W, SCREEN_H)), 0])
+        if n < done:
+            m.clear()
+            done = 0
+        for i in pts[done:n]:
+            m.set_at((i % SCREEN_W, i // SCREEN_W))
+        e.cache["shown_mask"][1] = n
+        other = m.copy()
+        other.invert()
+        self._fx_where = (other, m)
+        self._fx_scenes = (without, with_who)
         if grow is not None and box:
             dx, dy = e.door
             f = max(0.0, min(1.0, grow))

@@ -17,7 +17,7 @@ import re
 import time
 
 from . import vm as V
-from .gamefiles import GameDir
+from .gamefiles import BETA, GameDir
 from .pac import Pack, render_room
 from .script import Script
 from .state import LEAVE
@@ -158,7 +158,7 @@ SMALL_SQUARE_FRAME = 14
 SMALL_SQUARE_BUTTONS = [(0, 30, 0, 15), (31, 61, 0, 15), (0, 30, 16, 31), (31, 61, 16, 31)]
 SMALL_SQUARE_VERBS = [0, 3, 10, 9]                 # LOOK USE DESTROY TAKE
 WAIT_MINUTES = 5                   # per click (the walkthrough: 4:00 -> 4:05); not traced yet
-WAIT_RATE = 300                    # the hourglass: game seconds a real second (5 minutes)
+WAIT_RATE = 450                    # the hourglass: game seconds a real second (7.5 minutes)
 
 _PLACEHOLDER = re.compile(r"<[0-9a-f]{3,4}>")
 _TARGET = re.compile(r"<1ff[ce]>")
@@ -185,7 +185,8 @@ class Message(str):
 # Timings from DOSBox captures of the original (70 frames a second).
 RECT_MS, DISSOLVE_MS, WIPE_MS = 215, 430, 285
 DIAG_MS = 1890                    # room change with no door: a ragged diagonal sweep (132 frames)
-UNROLL_MS = 1070                  # a loaded game rolls down: 149 rows, a retrace every other row
+UNROLL_MS = 600                   # a loaded game rolls down (the original: 1070 ms, 149 rows,
+                                  # a retrace every other row; the port's quicker)
 TAKE_MS = 230                     # 0x6f5d: 16 steps, a retrace each, from the item to the slot
 TAKE_TO = (171, 180)              # ... the middle of the slot (0x0eeb)
 BLINK_MS = 160                    # pointer over something holding items: bit 3 of a 50 Hz count (0x57e7)
@@ -461,8 +462,8 @@ class Engine(Hooks):
         if self.rewind is not None:
             return self.rewind_moment().scene
         e = self.playing()
-        if e:
-            return e.scene
+        if e and (e.scene or e.to):                  # (a chapter's intro has no scene of
+            return e.scene or e.to                   # its own: the room it leads to)
         if self.messages and self.messages[0].scene:
             return self.messages[0].scene
         return self.live_scene()
@@ -991,7 +992,7 @@ class Engine(Hooks):
 
     # ---- hooks called by the script ----
     def say(self, phrase, speaker, more=False, narration=False):
-        own = self.warnings.instead(phrase) if self.options["warnings"] else None
+        own = self.warnings.instead(phrase, self.options["warnings"])
         self._piece(own or self.text.get(phrase), more, self._who(narration))  # own: kgb/warnings.py
 
     def say_at(self, offset, speaker, more=False, narration=False):
@@ -1888,6 +1889,16 @@ class Engine(Hooks):
         finally:
             self.subject = saved
 
+    LOAD_CHOICES = range(66, 70)          # the script's load slots 1-4 (choice66: cur[0x4d] = n)
+
+    def _loads_saves(self, entry):
+        """The script's "Load game..." entry: the one whose sub-entries are the load slots."""
+        try:
+            slots = {self.vm._entry(n) for n in self.LOAD_CHOICES}
+            return any(e in slots for e, _, _, _ in self.vm.choices(entry))
+        except Exception:
+            return False
+
     def choose(self, entry, has_children):
         if self.menu:
             shown = self.menu
@@ -1901,6 +1912,9 @@ class Engine(Hooks):
             self.choice_scroll = 0 if kids else self.choice_scroll
             return
         if has_children:
+            if self._loads_saves(entry):              # the script's "Load game..." (after a
+                self._open_saves("load")              # death too): the port's own saves screen
+                return
             self.menu_parent = entry
             self.choice_scroll = 0
             return
@@ -2638,6 +2652,31 @@ def welcome_choice(eng, display, window, present_image, view, ctrl_r=None):
         clock.tick(60)
 
 
+def beta_notice(eng, display, window, present_image, view, ctrl_r=None):
+    """The port's own, at each start with the beta: it only holds chapters 1 to 3. A click or
+    a key goes on. False if the window was closed."""
+    import pygame
+    clock = pygame.time.Clock()
+    while True:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                return False
+            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
+                if ctrl_r:
+                    ctrl_r()
+                continue
+            if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN):
+                return True
+        if eng.jukebox:
+            eng.jukebox.update()
+        k = view[0]
+        display.hires_k = k
+        img = display.beta_screen(eng)
+        present_image(window, img, lambda w: display.draw_hires(w, k, view[1], view[2])
+                      if display.hires_k >= 2 else None)
+        clock.tick(60)
+
+
 def chapter_cheat(key, c_held, chapters):
     """The debugging shortcut: with C held, a number key starts that chapter from its
     beginning. The chapter, or None (C not held, not a digit, or no such chapter here)."""
@@ -2817,6 +2856,13 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
 
     if not eng.options["welcomed"]:                  # the first start: graphics and music
         if not welcome_choice(eng, display, window, present_image, view, toggle_recording):
+            finish_recordings()
+            if eng.jukebox:
+                eng.jukebox.close()
+            pygame.quit()
+            return 0
+    if eng.game.edition == BETA:                      # every start: what the beta holds
+        if not beta_notice(eng, display, window, present_image, view, toggle_recording):
             finish_recordings()
             if eng.jukebox:
                 eng.jukebox.close()
