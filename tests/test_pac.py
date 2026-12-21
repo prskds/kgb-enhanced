@@ -444,6 +444,25 @@ class Conversations(unittest.TestCase):
             t += 16
             d.compose(eng, (5, 190), t)
 
+    def test_the_guard_has_his_own_line(self):
+        """The port's own (chapter 2): the corridor guard, finding you at the phone in an empty
+        office, no longer says Agabekov's greeting; Agabekov still does."""
+        from kgb import vm as V
+        eng = self.engine(2, 46)
+        vm = eng.vm
+        eng.messages.clear()
+        vm.data[vm.record(1, 10) + V.CHR_ROOM] = 46            # the guard has come in
+        eng.do(V.USE, V.LINK, 196)
+        self.assertEqual([str(m) for m in eng.messages],
+                         ["What are you doing in here, comrade? Out!",
+                          "You are escorted down to the street."])
+        eng = self.engine(2, 44)
+        vm = eng.vm
+        eng.messages.clear()
+        vm.data[vm.record(1, 13) + V.CHR_ROOM] = 0
+        vm.run(0x5e9f)                                         # event37: Agabekov comes back
+        self.assertTrue(str(eng.messages[0]).startswith("You must be Rukov!"))
+
     def test_a_link_counts_only_in_its_rooms(self):
         """KGBPRG 0x0681: a link's zone counts only while the current room is one of the link's
         two rooms, as the script sets them. Outside the KGB building (chapter 2) the car is link

@@ -141,6 +141,8 @@ PLAYER = 0x29                      # Rukov's character number
 STREETS = 12                       # chapter 1: rooms 1-12 are Kursk Street and its side streets
 MICROPHONE = 28                     # chapter 2's microphone, and the lines that break it (L5bb9)
 MIC_BROKEN = (2796, 2798)
+GUARD, GUARD_GREETING = 10, 297     # chapter 2: the corridor guard, and Agabekov's line he borrows
+GUARD_EJECTS = "What are you doing in here, comrade? Out!"
 BODIES = (10, 12)                  # the barman and Lyonka: the bodies the script looks for (L3db2)
 PASSERSBY = (23, 24, 26, 27, 28)   # the street's random passers-by (event 47; not 25, whose scene
                                    # about a body is the script's own)
@@ -1001,7 +1003,7 @@ class Engine(Hooks):
     def say(self, phrase, speaker, more=False, narration=False):
         if self._mic_spared(phrase):
             return
-        own = self.warnings.instead(phrase, self.options["warnings"])
+        own = self.warnings.instead(phrase, self.options["warnings"]) or self._guard_line(phrase)
         self._piece(own or self.text.get(phrase), more, self._who(narration))  # own: kgb/warnings.py
 
     def _mic_spared(self, phrase):
@@ -1016,6 +1018,17 @@ class Engine(Hooks):
             return False                              # another copy, other numbers: leave it
         self._mic_unbreak = True
         return True
+
+    def _guard_line(self, phrase):
+        """The port's own (chapter 2): when the corridor guard finds you touching things in an
+        office (L8e9b), the original has him say Agabekov's greeting ("You must be Rukov! You
+        could have waited in the corridor! I suppose you have some questions."). He gets a
+        line of his own."""
+        if self.chapter != 2 or phrase != GUARD_GREETING or self.vm.cur_byte(V.CUR_CHR) != GUARD:
+            return None
+        if self.name(V.CHR, GUARD) != "the guard":
+            return None                               # another copy, other numbers: leave it
+        return GUARD_EJECTS
 
     def say_at(self, offset, speaker, more=False, narration=False):
         self._piece(self.text.at(offset), more, self._who(narration))
