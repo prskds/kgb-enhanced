@@ -34,6 +34,9 @@ The chapter opening, typed sentence and all
 ![Rukov's office](docs/images/office.png)
 Rukov's first day at Department P
 
+![The landing](docs/images/landing.png)
+The landing outside Golitsin's office
+
 ![Travelling](docs/images/travel.png)
 Travelling across Moscow
 
