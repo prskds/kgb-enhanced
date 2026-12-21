@@ -77,24 +77,26 @@ below: in short, `py -3 -m pip install -e .`, copy your game's folder into this 
 
 ## Status
 
-Chapter 1 has been played from its opening to the briefing on the morning of the second day; the rest of
-it, and the other chapters, load and run the same way but haven't been played through yet.
+Chapter 1 has been played through to its end, and chapter 2 is being played; chapters 3 and 4 load and
+run the same way but haven't been played through yet.
 
 | Area | State |
 |---|---|
 | File formats: decompression, images, palettes, sprites, fonts, room packs, dialogue | done for all three releases |
-| Chapter scripts: variables, events, the clock, conversations, choices | runs the original scripts; chapter 1 played up to day 2 |
+| Chapter scripts: variables, events, the clock, conversations, choices | runs the original scripts; chapter 1 played through, chapter 2 under way |
 | Rooms, characters coming and going, door wipes, travel and chapter openings | done, timed against recordings of the original |
 | Verb pointer and right-click verb square | done |
 | Panel: settings menu (save, load, restart, quit), map, inventory screen, hourglass | done; saves use the port's own format |
 | Rewind button | done, plus the port's own "Continue from here" |
+| Shadows and dark rooms (the rooms' shade tables) | done, with the game's own darkening tables |
+| Redrawn pictures (Enhanced) | every chapter: rooms, characters in each talking frame, portraits, full-screen pictures, inventory objects, the panel |
 | Music | Settings menu > Music > Sound: **Enhanced**, the default (the AdLib tunes, emulated: the game's driver and an OPL2 model, in the game's jukebox order; mixed in stereo with each voice in its own place and doubled by a second chip tuned slightly sharp), **Original** (the same tunes as the card played them, in mono), **MIDI** (the game's four MT-32 tunes sent to a MIDI device: a real MT-32 or an emulator's MIDI driver such as Munt gets them as they are, any other synth such as Windows' own gets them mapped to General MIDI sounds; not in the beta), or **Off** |
 | Sound effects | not started |
 | Conspiracy's full-motion video (`.BGF`) | out of scope |
 | German and Spanish accented letters | not mapped yet |
 
-Known gaps: characters don't walk across rooms, skin colours of some characters come out too red, and the
-rooms' shade tables (translucent and dithered parts) are drawn opaque.
+Known gaps: characters don't walk across rooms (they appear and disappear), and the skin of some
+characters comes out too red, in Classic and Enhanced alike.
 
 ## Use
 
