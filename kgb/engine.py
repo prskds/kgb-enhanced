@@ -888,6 +888,8 @@ class Engine(Hooks):
         os.makedirs(SAVE_DIR, exist_ok=True)
         state = self._state()
         state["journal"] = self.journal.kept()        # the log goes in the save too (as in the original)
+        if self._backtrack:
+            state["backtrack"] = self._backtrack      # the port's own: "Backtrack to ..." after loading
         try:
             state["thumb"] = self.thumbnail()
         except Exception:
@@ -909,7 +911,16 @@ class Engine(Hooks):
             return False
         if not self.save_fits(state):
             return False
-        return self._restore(state)
+        if not self._restore(state):
+            return False
+        # The script's own "Backtrack to <room>" (cur[0x34], in the save) needs the game kept
+        # there. A save from before the port kept it in saves: back to the game as loaded,
+        # rather than to the start of the chapter.
+        kept = state.get("backtrack")
+        if kept is None and self.vm.cur_byte(V.BACKTRACK):
+            kept = {k: v for k, v in state.items() if k not in ("journal", "thumb", "backtrack")}
+        self._backtrack = kept
+        return True
 
     def save_fits(self, info):
         """A save keeps the script's memory as it is, and each release lays it out its own way
@@ -980,7 +991,8 @@ class Engine(Hooks):
 
     # ---- hooks called by the script ----
     def say(self, phrase, speaker, more=False, narration=False):
-        self._piece(self.text.get(phrase), more, self._who(narration))
+        own = self.warnings.instead(phrase) if self.options["warnings"] else None
+        self._piece(own or self.text.get(phrase), more, self._who(narration))  # own: kgb/warnings.py
 
     def say_at(self, offset, speaker, more=False, narration=False):
         self._piece(self.text.at(offset), more, self._who(narration))
@@ -1136,9 +1148,11 @@ class Engine(Hooks):
                     return kind, n
             return None
         z = self.zone_at(x, y)
-        if z is None and self.held and not self.vm.carrying and \
-                any(q.link is None and q.character is None for q in self.room.zones):
-            return V.ROOM, self.room.number           # the port's own: drop it anywhere on the floor
+        if z is None and not self.vm.carrying and \
+                any(q.link is None and q.character is None for q in self.room.zones) and \
+                (self.held or self.found_items(V.ROOM, self.room.number)):
+            return V.ROOM, self.room.number           # the port's own: drop it anywhere on the floor,
+                                                      # and look there for what lies on it
         return self.target_of(z)
 
     # ---- the inventory screen, the map, the middle slot ----

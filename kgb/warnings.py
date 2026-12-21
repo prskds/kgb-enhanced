@@ -10,6 +10,8 @@ it. `py -3 -m kgb warnings` lists them. An entry says:
              ("leave", room): on trying to go through a door out of the room; the player
              stops (the move does not happen), and the next try goes through
              ("leave", room, link): the same, through that door only (or a tuple of doors)
+             ("say", phrase, room, link): in place of the script's own line `phrase`, said
+             in that room about that link; every time, as the line would be (not kept)
     first    True: on arriving only if the player has not been in the room before
     only     names of conditions (CONDITIONS below) that must all hold for it to be given
     unless   names of conditions that make it unnecessary: while one holds, nothing is said
@@ -32,12 +34,14 @@ WARNINGS = [
          text="You feel distinctly as if someone is watching you.",
          note="Golitsin's window shows someone staring out, but few players look at it."),
     dict(id="golitsin-matches", chapter=1, when=("leave", 48, 137),
-         only=["office-seen", "sister-gone"], unless=["has-matches"],
+         only=["office-seen", "sister-gone"], unless=["has-office-things"],
          needs=[("room", 48, "17 red october street"), ("room", 49, "Golitsin's office"),
-                ("item", 28, "the matches"), ("link", 137, "the exit"), ("chr", 1, "woman")],
+                ("item", 28, "the matches"), ("item", 29, "the recorder"),
+                ("link", 137, "the exit"), ("link", 144, "the drawer"), ("chr", 1, "woman")],
          text=FORGOT,
-         note="Leaving 17 Red October Street without the matches, once Golitsin's sister has "
-              "come and gone (earlier, it would seem to be about her): the game cannot be "
+         note="Leaving 17 Red October Street without the matches, or without the recorder from "
+              "the locked drawer (opened with the guard's small key), once Golitsin's sister "
+              "has come and gone (earlier, it would seem to be about her): the game cannot be "
               "won later."),
     dict(id="vanya-dollars", chapter=1, when=("leave", 37, 76), unless=["has-bedroom-dollars"],
          needs=[("room", 37, "living room"), ("room", 41, "bedroom"), ("link", 76, "the front door")],
@@ -63,11 +67,35 @@ WARNINGS = [
          text="You pause before exiting, distinctly feeling as though you have overlooked something.",
          note="Leaving the store room next to the beer bar (to the bar or the street, not up the "
               "stairs) while the clipboard is still in the bar office's cupboard upstairs."),
+    dict(id="meatshop-alarm", chapter=1, when=("leave", 15, 46), unless=["alarm-off", "alarm-set-off"],
+         needs=[("room", 15, "meatshop"), ("room", 16, "cold-room"), ("link", 46, "the door"),
+                ("link", 161, "the cash desk")],
+         text="You pause, noticing a red alarm diode flicker in the room.",
+         note="Opening the meat shop's cold-room door (the carcasses) before the switch at the "
+              "cash desk is turned on (its diode red): the alarm brings the gang a minute later."),
+    dict(id="meatshop-alarm-set-off", chapter=1, when=("enter", 16), only=["alarm-set-off"],
+         needs=[("room", 15, "meatshop"), ("room", 16, "cold-room")],
+         text="You hear a faint beeping sound as the door closes.",
+         note="In the cold room with the alarm set off (gone through the door anyway): the "
+              "gang comes in a minute."),
+    dict(id="meatshop-alarm-left-off", chapter=1, when=("leave", 17, 9), only=["alarm-off"],
+         needs=[("room", 15, "meatshop"), ("room", 17, "room"), ("link", 9, "the door"),
+                ("link", 161, "the cash desk")],
+         text="Intuition tells you to leave the meatshop as you had found it",
+         note="Leaving the meat shop (by the back door: the front one stays locked) with the "
+              "cold-room door's alarm still switched off at the cash desk."),
+    dict(id="sytenko-frightened", chapter=1, when=("say", 2840, 24, 56),
+         only=["alarm-set-off"], unless=["sytenko-done"],
+         needs=[("room", 24, "landing"), ("link", 56, "the door 6")],
+         text="You hear frightened murmuring, but no one answers the door.",
+         note="Knocking at Sytenko's door (apartment 6) after the meat shop's alarm went off: "
+              "the script's \"No answer.\" (he no longer opens) says why."),
 ]
 
-PASSAGES = (0x10, 0x3C)                 # link types one walks out through: doors and stairs
+PASSAGES =(0x10, 0x3C)                 # link types one walks out through: doors and stairs
                                         # (not 0x39: Golitsin's window is one)
 MATCHES = 28
+RECORDER = 29                           # the micro-cassette recorder, in the office's locked drawer
 GOLITSIN_OFFICE = 49
 SISTER = 1                              # Golitsin's sister
 COCAINE, VERTO, TRASHCAN, TOILET = 6, 58, 65, 33
@@ -79,6 +107,33 @@ FOUND_MONEY = 3                         # the item that is money found, before i
 def _has_matches(vm):
     """The matches have left Golitsin's office (taken, or moved by the script)."""
     return vm.field(3, MATCHES, V.ITEM_OWNER) == V.CARRIED or vm.field(3, MATCHES, V.ITEM_ROOM) != 49
+
+
+def _has_recorder(vm):
+    """The recorder has left Golitsin's office (taken from the drawer, or moved by the script)."""
+    return vm.field(3, RECORDER, V.ITEM_OWNER) == V.CARRIED or \
+        vm.field(3, RECORDER, V.ITEM_ROOM) != GOLITSIN_OFFICE
+
+
+def _has_office_things(vm):
+    """Both the matches and the recorder have left Golitsin's office."""
+    return _has_matches(vm) and _has_recorder(vm)
+
+
+def _alarm_off(vm):
+    """The switch at the meat shop's cash desk is on, its diode red (cur.nib[0x17].lo: choice
+    203): the cold-room door's alarm is off."""
+    return bool(vm.cur_byte(0x17) & 0x0F)
+
+
+def _alarm_set_off(vm):
+    """The cold-room door's alarm has already gone (cur.nib[0x12].hi, set with event 33)."""
+    return bool(vm.cur_byte(0x12) >> 4)
+
+
+def _sytenko_done(vm):
+    """You left Sytenko a broken man (cur.bit[0x5].3): his door is silent for that."""
+    return bool(vm.cur_byte(0x05) & 0x10)
 
 
 def _has_clipboard(vm):
@@ -125,7 +180,10 @@ def _cocaine_found(vm):
             and vm.field(3, COCAINE, V.ITEM_LINK) != TRASHCAN)
 
 
-CONDITIONS = {"has-matches": _has_matches, "has-clipboard": _has_clipboard, "has-bedroom-dollars": _has_bedroom_dollars,
+CONDITIONS = {"has-matches": _has_matches, "has-recorder": _has_recorder,
+              "has-office-things": _has_office_things,
+              "alarm-off": _alarm_off, "alarm-set-off": _alarm_set_off,
+              "sytenko-done": _sytenko_done,"has-clipboard": _has_clipboard, "has-bedroom-dollars": _has_bedroom_dollars,
               "office-seen": _office_seen, "sister-gone": _sister_gone,
               "cocaine-unflushed": _cocaine_unflushed,
               "cocaine-found": _cocaine_found}
@@ -136,8 +194,11 @@ def describe(w):
     kind, room = w["when"][:2]
     where = ("on first entering" if w.get("first") else "on entering") if kind == "enter" \
         else "on leaving"
-    name = next((n for k, r, n in w.get("needs", []) if k == "room" and r == room), "")
     doors = w["when"][2] if len(w["when"]) > 2 else ()
+    if kind == "say":
+        where, room, doors = "instead of line %d" % room, w["when"][2], w["when"][3]
+        where += ", in"
+    name = next((n for k, r, n in w.get("needs", []) if k == "room" and r == room), "")
     doors = doors if isinstance(doors, tuple) else (doors,)
     door = (" by link " + " or ".join("%d" % d for d in doors)) if doors else ""
     only = (", only if " + ", ".join(w["only"])) if w.get("only") else ""
@@ -199,6 +260,15 @@ class Warnings:
                 self.given.add(w["id"])
                 out.append(w["text"])
         return out
+
+    def instead(self, phrase):
+        """The port's own text in place of the script's line `phrase` here, or None."""
+        vm = self.eng.vm
+        for w in self.active:
+            if w["when"][0] == "say" and w["when"][1:] == (phrase, vm.room, vm.cur_byte(V.CUR_LINK)) \
+                    and self._due(w):
+                return w["text"]
+        return None
 
     def leaving(self, room, link):
         """The text that stops the player going out of `room` through `link`, or None."""

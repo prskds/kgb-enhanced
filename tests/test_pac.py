@@ -349,7 +349,8 @@ class Conversations(unittest.TestCase):
 
     def test_drop_anywhere_on_the_floor(self):
         """The landing's own floor zone is 12x9 pixels: the port drops a held item on any spot
-        that is no zone, where the room has a floor zone."""
+        that is no zone, where the room has a floor zone, and such a spot looks at the floor
+        while something lies on it, to take it back."""
         from kgb import vm as V
         eng = self.engine(1, 24)
         r = eng.vm.record(3, 36)                               # the clipboard
@@ -359,6 +360,16 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.target_at(125, 140), (V.ROOM, 24))
         eng.click(125, 140)
         self.assertEqual((eng.vm.field(3, 36, V.ITEM_OWNER), eng.vm.field(3, 36, V.ITEM_ROOM)), (0, 24))
+        self.assertEqual(eng.target_at(125, 140), (V.ROOM, 24))  # empty-handed: the floor, as
+        eng.messages.clear()                                     # something lies on it
+        eng.click(125, 140)
+        self.assertIn("You find a clipboard.", eng.messages[0])
+        self.assertEqual(eng.found["items"], [36])
+        eng.messages.clear()
+        (item, (cx, cy), _), = eng.found_spots()
+        eng.click(cx, cy)                                        # taken back
+        self.assertEqual(eng.vm.field(3, 36, V.ITEM_OWNER), V.CARRIED)
+        self.assertIsNone(eng.target_at(125, 140))               # nothing on the floor again
 
     def test_a_body_is_searched_not_talked_to(self):
         from kgb import vm as V
@@ -629,6 +640,93 @@ class Conversations(unittest.TestCase):
         self._arrive(eng, 48)
         self.assertFalse(eng.warnings._due(next(w for w in eng.warnings.active
                                                 if w["id"] == "golitsin-matches")))
+
+    def test_matches_warning_also_wants_the_recorder(self):
+        """With the matches but not the recorder (still in the locked drawer): the same stop.
+        With both: nothing."""
+        from kgb import vm as V
+        for carried, warned in (((28,), True), ((28, 29), False)):
+            eng = self.engine()
+            self._arrive(eng, 49)
+            vm = eng.vm
+            for item in carried:
+                vm.data[vm.record(3, item) + V.ITEM_OWNER] = V.CARRIED
+            vm.data[vm.record(1, 1)] |= 0x20                      # the sister came
+            vm.data[vm.record(1, 1) + 4] = 0                      # and went
+            eng.go_through(136)
+            eng.messages.clear()
+            eng.go_through(137)
+            self.assertEqual("golitsin-matches" in eng.warnings.given, warned, carried)
+            self.assertEqual("You stop, suddenly feeling as though you forgot something." in eng.messages,
+                             warned, carried)
+
+    def test_warning_at_the_cold_room_door_with_the_alarm_on(self):
+        """The meat shop's cold-room door (link 46) with the cash desk's switch off: you stop,
+        once, and the alarm has not gone; the next try goes through and sets it off (event 33),
+        and inside a beep says so. With the switch on (its diode red): neither."""
+        text = "You pause, noticing a red alarm diode flicker in the room."
+        beep = "You hear a faint beeping sound as the door closes."
+        eng = self.engine(1, 15)
+        eng.go_through(46)
+        self.assertIn(text, eng.messages)
+        self.assertEqual(eng.vm.room, 15)
+        self.assertFalse(eng.vm.cur_byte(0x12) >> 4)              # cur.nib[0x12].hi: not set off
+        eng.messages.clear()
+        eng.go_through(46)
+        self.assertNotIn(text, eng.messages)
+        self.assertEqual(eng.vm.room, 16)
+        self.assertTrue(eng.vm.cur_byte(0x12) >> 4)               # the alarm went
+        self.assertIn(beep, eng.messages)
+        eng = self.engine(1, 15)
+        eng.vm.data[eng.vm.cur + 0x17] |= 0x01                   # cur.nib[0x17].lo: switched on
+        eng.go_through(46)
+        self.assertNotIn(text, eng.messages)
+        self.assertNotIn(beep, eng.messages)
+        self.assertEqual(eng.vm.room, 16)
+        self.assertFalse({"meatshop-alarm", "meatshop-alarm-set-off"} & eng.warnings.given)
+
+    def test_warning_leaving_the_meatshop_with_the_alarm_off(self):
+        """Out of the meat shop's back door with the cash desk's switch on (the alarm off):
+        you stop, once. With it switched back: no warning."""
+        text = "Intuition tells you to leave the meatshop as you had found it"
+        for on, warned in ((True, True), (False, False)):
+            eng = self.engine(1, 17)
+            eng.vm.data[eng.vm.record(4, 9)] &= ~0x04                # picked open (link[9].bit5)
+            if on:
+                eng.vm.data[eng.vm.cur + 0x17] |= 0x01           # cur.nib[0x17].lo: switched on
+            eng.go_through(9)
+            self.assertEqual(text in eng.messages, warned, on)
+            self.assertEqual(eng.vm.room == 17, warned, on)
+        eng = self.engine(1, 17)
+        eng.vm.data[eng.vm.record(4, 9)] &= ~0x04
+        eng.vm.data[eng.vm.cur + 0x17] |= 0x01
+        eng.go_through(9)
+        eng.messages.clear()
+        eng.go_through(9)                                        # the next try goes through
+        self.assertNotIn(text, eng.messages)
+        self.assertEqual(eng.vm.room, 4)
+
+    def test_sytenko_frightened_after_the_alarm(self):
+        """Knocking at Sytenko's door (apartment 6): before the meat shop's alarm, the script's
+        own answer; once it went off and he no longer opens, the port's words instead of "No
+        answer.", every time; with warnings off, the script's line."""
+        from kgb import vm as V
+        own = "You hear frightened murmuring, but no one answers the door."
+        eng = self.engine(1, 24)
+        vm = eng.vm
+        vm.data[vm.cur + V.HOUR] = 14
+        eng.do(V.KNOCK, V.LINK, 56)
+        self.assertNotIn(own, eng.messages)
+        vm.data[vm.cur + 0x12] |= 0x10                           # cur.nib[0x12].hi: the alarm went
+        vm.data[vm.cur + 0x07] |= 0x20                           # cur.bit[0x7].2: he is scared
+        for _ in range(2):
+            eng.messages.clear()
+            eng.do(V.KNOCK, V.LINK, 56)
+            self.assertEqual(eng.messages, [own])
+        eng.options["warnings"] = False
+        eng.messages.clear()
+        eng.do(V.KNOCK, V.LINK, 56)
+        self.assertEqual(eng.messages, ["No answer."])
 
     def test_warning_leaving_vanyas_without_the_dollars(self):
         import struct
@@ -1219,6 +1317,39 @@ class SettingsMenu(unittest.TestCase):
         self.assertEqual(eng.saves_rows()[0][0], first)
         eng.back()                                               # Esc: back to the settings
         self.assertEqual((eng.saves_view, eng.menu[0]), (None, "Settings"))
+
+    @unittest.skipUnless(CSP, "needs Conspiracy")
+    def test_backtrack_after_loading_a_save(self):
+        """Frozen in the meat shop's cold room after loading a game saved there: "Backtrack to
+        meatshop." goes back to the meat shop, not to the start of the chapter. A save without
+        the backtrack point (made before it was kept) goes back to the game as loaded."""
+        from kgb import vm as V
+        from kgb.engine import Engine
+        eng = Engine(CSP, 1, 17)
+        eng.options["warnings"] = False
+        eng.go_through(47)                                       # the meat shop: kept there
+        eng.go_through(46)                                       # the cold room, alarm on
+        eng.save_game(1)
+        state = eng._state()
+        state["journal"] = eng.journal.kept()                    # as a save from before
+        import pickle
+        with open(eng.save_path(2), "wb") as f:
+            pickle.dump(state, f)
+        for slot, room in ((1, 15), (2, 16)):
+            eng = Engine(CSP, 1)
+            eng.options["warnings"] = False
+            self.assertTrue(eng.load_game(slot))
+            for _ in range(12):
+                eng.messages.clear()
+                eng.pass_time()
+                if eng.vm.choices():
+                    break
+            entry, _, _, kids = next(c for c in eng.vm.choices()
+                                     if eng._choice_text(c[1]) == "Backtrack to meatshop.")
+            eng.choose(entry, kids)
+            eng.messages.clear()
+            eng._next_chapter()
+            self.assertEqual((eng.chapter, eng.vm.room), (1, room), slot)
 
     def test_a_save_is_deleted_after_asking(self):
         from kgb.engine import SAVES_NEW
