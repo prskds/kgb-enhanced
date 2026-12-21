@@ -463,6 +463,63 @@ class Conversations(unittest.TestCase):
         vm.run(0x5e9f)                                         # event37: Agabekov comes back
         self.assertTrue(str(eng.messages[0]).startswith("You must be Rukov!"))
 
+    def test_an_item_left_on_the_car_stays_reachable(self):
+        """Chapter 2: something put on the car outside the KGB building is found on the street
+        once the car has gone, and the car's spot takes it again when it is back."""
+        from kgb import vm as V
+        eng = self.engine(2, 54)
+        vm = eng.vm
+        car = vm.record(4, 46) + 3                             # LINK_A
+        vm.data[car] = 54                                      # parked outside
+        r = vm.record(3, 10)                                   # the mission instructions
+        vm.data[r + V.ITEM_OWNER], vm.data[r + V.ITEM_ROOM] = V.CARRIED, 0
+        eng.hold(10)
+        self.assertEqual(eng.target_at(290, 140), (V.LINK, 46))
+        eng.click(290, 140)
+        self.assertEqual((vm.field(3, 10, V.ITEM_ROOM), vm.field(3, 10, V.ITEM_LINK)), (54, 46))
+        self.assertEqual(eng.found_items(V.ROOM, 54), [])      # on the car, not the street
+        vm.data[car] = 0                                       # the car drives off
+        self.assertEqual(eng.found_items(V.ROOM, 54), [10])
+        self.assertEqual(eng.target_at(290, 140), (V.ROOM, 54))
+        eng.messages.clear()
+        eng.click(290, 140)
+        self.assertEqual(eng.found["items"], [10])
+        eng.messages.clear()
+        (item, (cx, cy), _), = eng.found_spots()
+        eng.click(cx, cy)                                      # taken back
+        self.assertEqual(vm.field(3, 10, V.ITEM_OWNER), V.CARRIED)
+
+    def test_chapkin_is_named_at_the_park(self):
+        """The port's own (chapter 2): at Ladoga Park a line of narration says the man meeting
+        Romeo's contact looks like Chapkin, between the contact's line and his."""
+        eng = self.engine(2, 42)
+        eng.messages.clear()
+        eng.vm.run(0x35e4)                                     # event16
+        said = [str(m) for m in eng.messages]
+        self.assertTrue(said[0].startswith("I'd better get going"))
+        self.assertEqual(said[1], "A figure emerges, resembling Chapkin from his photographs "
+                                  "at Department 7.")
+        self.assertTrue(said[2].startswith("Me too."))
+        self.assertEqual(eng.messages[1].speaker, 0)           # narration
+        self.assertEqual(eng.messages[2].speaker, 15)
+
+    def test_the_camera_reaches_the_keypad(self):
+        """Chapter 2, the warehouse: with the camera in hand, the keypad behind Romeo's contact
+        takes the click, and photographing it shows the code; empty-handed he is talked to."""
+        from kgb import vm as V
+        eng = self.engine(2, 28)
+        vm = eng.vm
+        vm.data[vm.record(1, 5) + V.CHR_ROOM] = 28             # Romeo's contact at the door
+        vm.data[vm.record(3, 26) + V.ITEM_OWNER] = V.CARRIED   # the camera
+        vm.data[vm.cur + 0x13] = (vm.cur_byte(0x13) & 0x0F) | 0x20   # cur.nib[0x13].hi = 2
+        eng.messages.clear()
+        self.assertEqual(eng.target_at(166, 74), (V.CHR, 5))
+        eng.hold(26)
+        self.assertEqual(eng.target_at(166, 74), (V.LINK, 134))
+        self.assertEqual(eng.target_at(157, 110), (V.CHR, 5))  # below the keypad: still him
+        eng.click(166, 74)
+        self.assertIn("14C9A", str(eng.messages[0]))
+
     def test_a_link_counts_only_in_its_rooms(self):
         """KGBPRG 0x0681: a link's zone counts only while the current room is one of the link's
         two rooms, as the script sets them. Outside the KGB building (chapter 2) the car is link

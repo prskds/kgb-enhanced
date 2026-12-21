@@ -26,20 +26,28 @@ a MIDI device. The very first start asks which you want; all of it can be change
 > obtained copy of KGB or Conspiracy. All rights to the game, its story, artwork, music and text belong
 > to their owners.
 
-In each picture, left of the white line is **Classic**, right of it **Enhanced**.
+Each picture shows the same moment twice: **Classic** on the left, **Enhanced** on the right.
 
-| | |
-|---|---|
-| ![Chapter opening](docs/images/opening.png) | ![Rukov's office](docs/images/office.png) |
-| The chapter opening, typed sentence and all | Rukov's first day at Department P |
-| ![The verb square](docs/images/verbs.png) | ![Talking to Belov](docs/images/conversation.png) |
-| Right click: choose what the pointer does | Talking to Belov: pick what Rukov says |
-| ![The inventory](docs/images/inventory.png) | ![Travelling](docs/images/travel.png) |
-| The inventory: take items in hand, use them on yourself or others | Travelling across Moscow |
+![Chapter opening](docs/images/opening.png)
+The chapter opening, typed sentence and all
+
+![Rukov's office](docs/images/office.png)
+Rukov's first day at Department P
+
+![The verb square](docs/images/verbs.png)
+Right click: choose what the pointer does
+
+![Talking to Belov](docs/images/conversation.png)
+Talking to Belov: pick what Rukov says
+
+![The inventory](docs/images/inventory.png)
+The inventory: take items in hand, use them on yourself or others
+
+![Travelling](docs/images/travel.png)
+Travelling across Moscow
 
 ![At Golitsin's](docs/images/militiaman.png)
-
-At Golitsin's building: a portrait, the original on the left, redrawn on the right
+At Golitsin's building: a portrait
 
 ## How to play
 

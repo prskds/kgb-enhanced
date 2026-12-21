@@ -141,6 +141,8 @@ PLAYER = 0x29                      # Rukov's character number
 STREETS = 12                       # chapter 1: rooms 1-12 are Kursk Street and its side streets
 MICROPHONE = 28                     # chapter 2's microphone, and the lines that break it (L5bb9)
 MIC_BROKEN = (2796, 2798)
+CHAPKIN, CHAPKIN_AT_PARK = 15, 350  # chapter 2: Chapkin's first line at Ladoga Park
+CHAPKIN_SEEN = "A figure emerges, resembling Chapkin from his photographs at Department 7."
 GUARD, GUARD_GREETING = 10, 297     # chapter 2: the corridor guard, and Agabekov's line he borrows
 GUARD_EJECTS = "What are you doing in here, comrade? Out!"
 BODIES = (10, 12)                  # the barman and Lyonka: the bodies the script looks for (L3db2)
@@ -1003,6 +1005,7 @@ class Engine(Hooks):
     def say(self, phrase, speaker, more=False, narration=False):
         if self._mic_spared(phrase):
             return
+        self._chapkin_seen(phrase)
         own = self.warnings.instead(phrase, self.options["warnings"]) or self._guard_line(phrase)
         self._piece(own or self.text.get(phrase), more, self._who(narration))  # own: kgb/warnings.py
 
@@ -1018,6 +1021,12 @@ class Engine(Hooks):
             return False                              # another copy, other numbers: leave it
         self._mic_unbreak = True
         return True
+
+    def _chapkin_seen(self, phrase):
+        """The port's own (chapter 2): at Ladoga Park nothing says the man meeting Romeo's
+        contact is Chapkin (event16, his first line there): a line of narration first."""
+        if self.chapter == 2 and phrase == CHAPKIN_AT_PARK and self.name(V.CHR, CHAPKIN) == "Chapkin":
+            self._piece(CHAPKIN_SEEN, False, 0)
 
     def _guard_line(self, phrase):
         """The port's own (chapter 2): when the corridor guard finds you touching things in an
@@ -1148,16 +1157,27 @@ class Engine(Hooks):
         link zones only while the link has this room at one of its ends (KGBPRG 0x0681: the car
         outside the KGB building, chapter 2, is link 46 only while the script parks it there)."""
         here = self._present()
+        hits = []
         for z in self.room.zones:
             if not z.contains(x, y):
                 continue
             ch = z.character
             if ch is not None:
                 if self._standing(z, here):
-                    return z
+                    hits.append(z)
             elif z.link is None or self._link_here(z.link):
-                return z
-        return None
+                hits.append(z)
+        if not hits:
+            return None
+        if self.held and hits[0].character:
+            # The port's own: with an item in hand, a small object behind a character takes the
+            # click (chapter 2: the camera on the warehouse keypad, which Romeo's contact
+            # stands in front of; only a 3-pixel strip of it was left to click).
+            area = lambda z: (z.x2 - z.x1) * (z.y2 - z.y1)
+            small = [z for z in hits[1:] if z.link is not None and 4 * area(z) <= area(hits[0])]
+            if small:
+                return small[0]
+        return hits[0]
 
     def _link_here(self, link):
         try:
@@ -1303,7 +1323,9 @@ class Engine(Hooks):
         character those whose holder (+5) is them, if their record allows it (variable 0x2a00|n);
         for a link the items whose room (+3) and link (+4) are here and it, for the room itself
         link 0. Item 3 comes first when a flag says so (0x3f00|n, 0x9f00|link, 0x5dfe). The
-        search starts at item 4, as the scripts' own loops do."""
+        search starts at item 4, as the scripts' own loops do.
+        The port's own: the floor also lists what lies at a link that is no longer in this room
+        (put on the car outside the KGB building, which then drove off), else it is lost."""
         vm, out = self.vm, []
         try:
             if kind == V.CHR:
@@ -1318,20 +1340,27 @@ class Engine(Hooks):
                     out.append(3)
                 room = self.room.number
                 out += [i for i in range(4, vm.count(3)) if vm.field(3, i, V.ITEM_ROOM) == room
-                        and vm.field(3, i, V.ITEM_LINK) == link]
+                        and (vm.field(3, i, V.ITEM_LINK) == link or not link and
+                             not self._link_here(vm.field(3, i, V.ITEM_LINK)))]
         except (IndexError, KeyError):
             return out
         return [i for i in out if vm.field(3, i, V.ITEM_NAME, True)]
 
     def _open_found(self, kind, n):
         """The script sets cur[0x45] when a search turned something up (after "You find ..."):
-        the program then shows what is there in a box (0x0879, state 3)."""
+        the program then shows what is there in a box (0x0879, state 3). The port's own: the
+        floor also shows what lies at a link no longer here, which the script doesn't look for."""
+        items = None
         if not self.vm.cur_byte(0x45):
-            return
+            if kind != V.ROOM:
+                return
+            items = self.found_items(kind, n)
+            if not any(self.vm.field(3, i, V.ITEM_LINK) for i in items):
+                return
         self.vm.data[self.vm.cur + 0x45] = 0
         if kind not in (V.CHR, V.LINK, V.ROOM):
             return
-        items = self.found_items(kind, n)
+        items = items or self.found_items(kind, n)
         if items:
             x = max(0, min(FOUND_X_MAX, self._click_x - 0x25))
             self.found = {"target": (kind, n), "items": items, "scroll": 0, "x": x}
