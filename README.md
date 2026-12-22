@@ -88,7 +88,7 @@ run the same way but haven't been played through yet.
 | Shadows and dark rooms (the rooms' shade tables) | done, with the game's own darkening tables |
 | Redrawn pictures (Enhanced) | every chapter: rooms, characters in each talking frame, portraits, full-screen pictures, inventory objects, the panel |
 | Music | Settings menu > Music > Sound: **Enhanced**, the default (the AdLib tunes, emulated: the game's driver and an OPL2 model, in the game's jukebox order; mixed in stereo with each voice in its own place and doubled by a second chip tuned slightly sharp), **Original** (the same tunes as the card played them, in mono), **MIDI** (the game's four MT-32 tunes sent to a MIDI device: a real MT-32 or an emulator's MIDI driver such as Munt gets them as they are, any other synth such as Windows' own gets them mapped to General MIDI sounds; not in the beta), or **Off** |
-| Sound effects | not started |
+| Sound effects | none found in KGB: its files and program only play music (Conspiracy's own program not checked) |
 | Conspiracy's full-motion video (`.BGF`) | out of scope |
 | German and Spanish accented letters | not mapped yet |
 
