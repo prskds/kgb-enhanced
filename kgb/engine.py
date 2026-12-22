@@ -78,7 +78,7 @@ SAVE_DIR = os.path.join(ROOT, "saves")
 # (a whole multiple of 320 x 200) and the background around it. Only the original sharp pixels
 # for now (an upscaled set may come later).
 CLASSIC_SCALE = 3                 # Automatic size for Classic graphics: 960 x 600, if it fits
-DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "textured", "graphics": "enhanced",
+DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "black", "graphics": "enhanced",
                    "copy": "",         # copy: the game folder chosen (relative to the project)
                    "music": "enhanced",  # settings menu > Music > Sound: the AdLib tunes
                    "remaster": True,    # Enhanced: the redrawn pictures (kgb/remaster.py)
@@ -89,7 +89,7 @@ DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "textured", "gr
                                          # (shown as MIDI: the MT-32 tunes to a MIDI device)
 MUSIC_DEVICES = ("enhanced", "original", "mt32")
 GRAPHICS = ("classic", "enhanced")     # enhanced: the port's own improvements, built up bit by bit
-BACKGROUNDS = ("textured", "black")    # around the picture: TAB.SCR's faces (make_backdrop) or black
+BACKGROUNDS = ("black", "textured")    # around the picture: black, or TAB.SCR's faces (make_backdrop)
 IN_USE = "\x01"                    # leads a menu line: the value in use (drawn as a mark)
 
 
@@ -1868,7 +1868,7 @@ class Engine(Hooks):
                      "graphics")
 
     def _background_menu(self):
-        self._choice("Background", [("Textured (default)", "textured"), ("Black", "black")],
+        self._choice("Background", [("Black (default)", "black"), ("Textured", "textured")],
                      "background")
 
     def _resolution_text(self, k):

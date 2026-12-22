@@ -18,7 +18,7 @@ sys.path.insert(0, REPO)
 from kgb import __version__  # noqa: E402
 
 PLAYER_README = """KGB / Conspiracy, the Python port, version {version}
-https://github.com/prskds/kgb-python
+https://github.com/prskds/kgb-enhanced
 
 This is an unofficial, non-commercial reimplementation. It contains no game files: you need
 your own copy of KGB or Conspiracy (Cryo Interactive, 1992).
@@ -64,7 +64,7 @@ def main():
         for f in names:
             full = os.path.join(folder, f)
             files.append((full, os.path.relpath(full, a.out)))
-    path = os.path.join(a.out, "KGB-python-%s-windows.zip" % __version__)
+    path = os.path.join(a.out, "KGB-enhanced-%s-windows.zip" % __version__)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for full, rel in sorted(files, key=lambda x: x[1]):
             z.write(full, rel)

@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "kgb-py"
+name = "kgb-enhanced"
 version = "0.1.2"
 description = "A clean-room Python port with upscaled graphics, which supports a classic mode."
 requires-python = ">=3.8"

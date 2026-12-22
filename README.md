@@ -1,4 +1,4 @@
-# kgb-python
+# kgb-enhanced
 
 **A clean-room Python port with upscaled graphics, which supports a classic mode.**
 
@@ -52,7 +52,7 @@ the three releases works: Conspiracy (CD), KGB on floppy disks, or the KGB beta.
 
 ### The game (Windows)
 
-1. Download `KGB-python-...-windows.zip` from the [Releases page](https://github.com/prskds/kgb-python/releases)
+1. Download `KGB-enhanced-...-windows.zip` from the [Releases page](https://github.com/prskds/kgb-enhanced/releases)
    and unzip it. You get a folder named `KGB`. This one file holds everything, the redrawn pictures too.
 2. Copy your game's folder into that `KGB` folder, under any name.
 3. Start `KGB.exe`.
@@ -138,7 +138,7 @@ recorded). For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts t
 
 **Settings:** save, load and delete (any number of saves, each with a picture of the room), Game settings
 (warnings, hints, release), Graphics (window or full screen; size from 960x600 up to what your screen
-holds, or Automatic: the largest for Enhanced, 960x600 for Classic; Classic or Enhanced; textured or black background), music, backtrack (when the game offers
+holds, or Automatic: the largest for Enhanced, 960x600 for Classic; Classic or Enhanced; black or textured background), music, backtrack (when the game offers
 it), restart the chapter, a new game, quit. They are kept in `saves/options.json`.
 
 **The port's own additions**, each optional:

@@ -1729,7 +1729,7 @@ class SettingsMenu(unittest.TestCase):
         self.assertEqual(eng.menu[0], "Graphics")
         from kgb.remaster import have_patches
         self.assertEqual(self.texts(), ["Display\tFull screen", "Resolution\tAutomatic (1600 x 1000)",
-                                       "Mode\tEnhanced", "Background\tTextured"] +
+                                       "Mode\tEnhanced", "Background\tBlack"] +
                          (["Redrawn pictures\tOn"] if have_patches() else []))   # none in a clone
         self.pick("Display")
         self.assertEqual(self.texts(), ["Windowed", "\x01Full screen"])
@@ -1751,8 +1751,8 @@ class SettingsMenu(unittest.TestCase):
         self.pick("Classic")
         self.assertEqual(eng.options["graphics"], "classic")
         self.pick("Background")
-        self.pick("Black")
-        self.assertEqual(eng.options["background"], "black")
+        self.pick("Textured")
+        self.assertEqual(eng.options["background"], "textured")
         x, y, w = eng.choice_box()[:3]                           # wide enough for name and value
         self.assertGreater(w, eng.small_width("Resolution") + eng.small_width("1280 x 800") + 30)
         from kgb.engine import load_options
