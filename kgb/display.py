@@ -19,7 +19,7 @@ import pygame
 
 from .cryo import decompress_a
 from .pac import parse_bank
-from .smooth import ROOMS, Smooth
+from .smooth import FRAME_MS, ROOMS, Smooth, ease
 
 SCREEN_W, SCREEN_H, VIEW_H = 320, 200, 149
 STRIP_Y = 149                      # the black strip of TAB (rows 149-158)
@@ -450,7 +450,7 @@ class Display(Smooth):
         port's notices over it."""
         self._clock_now = now
         self._prev_ops = self.__dict__.get("_ops") or []   # the last frame's text (the unroll)
-        self._ops, self._cursor_layer = [], None
+        self._ops, self._cursor_layer, self._pointers = [], None, []
         self._underlays, self._shades, self._frame, self._glow = [], [], None, None
         self._row_layer = None                     # the blind's new rows, redrawn (_under_unroll)
         self._rm_active = self._remaster_on(eng)
@@ -619,9 +619,14 @@ class Display(Smooth):
         if hires is not None:
             self._under(ref, hires, 0, VIEW_H)
 
-    def _under_inventory(self, eng, out):
+    def _under_inventory(self, eng, out, later=False):
         """The redrawn objects of the inventory screen (and Rukov in his outfit)."""
-        self._under_objects(eng, out, eng.inventory_pictures(), VIEW_H)
+        pics = eng.inventory_pictures()
+        if later:
+            items = eng.inventory_items()
+            self._put_icons(eng, items)
+            pics = pics[:len(pics) - len(items)]
+        self._under_objects(eng, out, pics, VIEW_H)
 
     def _under_objects(self, eng, out, pics, bottom=SCREEN_H):
         """Redrawn object pictures [(OB frame, x, y)] just drawn into `out`, clipped above
@@ -1018,11 +1023,19 @@ class Display(Smooth):
                 if self.soft and under.w and under.h:   # what the pointer covers (keep_shown)
                     self._beneath = window.subsurface(under).copy(), under.topleft
                 window.blit(part, (ox + box.x * k, oy + box.y * k))
+        if self.__dict__.get("_pointers"):
+            self._draw_pointers(window, k, ox, oy, alpha)
 
     def _draw_text(self, window, ops, k, ox, oy, alpha):
         for font, text, x, y, colour, style in ops:
             if style == "layer":                      # a menu, smaller than the picture
                 self._draw_layer(window, font, x, y, k, ox, oy, alpha, colour)
+                continue
+            if style == "title":
+                self._draw_title(window, font, x, y, k, ox, oy, colour * alpha / 255)
+                continue
+            if style == "icon":
+                self._draw_icon(window, font, x, y, k, ox, oy, alpha)
                 continue
             img, m = self.hires_text(font, text, colour, style, k)
             if alpha < 255:
@@ -1078,7 +1091,7 @@ class Display(Smooth):
         a line saying what it is under them), then Start. `chosen` {key: value}; `disabled`:
         (key, value) that cannot be picked here (MIDI with no MIDI device)."""
         from .engine import CURSOR_ARROW
-        self._ops, self._cursor_layer = [], None
+        self._ops, self._cursor_layer, self._pointers = [], None, []
         hires = getattr(self, "hires_k", 0) >= 2
         self.small.defer = self.big.defer = self._defer if hires else None
         if hires:
@@ -1121,7 +1134,7 @@ class Display(Smooth):
             self.small.draw(out, "Start", x + (w - self.small.width("Start")) // 2 + dx, yy + 4, BUTTON_RED)
         if mouse is not None:
             layer = self._cursor_layer if self._cursor_layer is not None else out
-            layer.blit(self.sprite(eng, eng.cursors, CURSOR_ARROW), mouse)
+            self._point(layer, self.sprite(eng, eng.cursors, CURSOR_ARROW), mouse, mouse)
         return out
 
     def status_line(self, surf, text):
@@ -1143,7 +1156,7 @@ class Display(Smooth):
     def notice(self, surf, title, text, where):
         """A small box in the settings menu's style: a title bar over beige rows (one for each
         line of `text`). Centred in the view, or in the top right corner."""
-        if any(op[5] == "layer" for op in self._ops):  # over a menu that is on a layer: one too
+        if any(op[5] in ("layer", "icon") for op in self._ops):  # over a menu on a layer: one too
             layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
             before, self._ops = self._ops, []
             self.notice(layer, title, text, where)
@@ -1259,17 +1272,23 @@ class Display(Smooth):
             if eff.kind in ("in", "out", "swap"):    # someone comes or goes: you stay hidden
                 self.hiding_sign(out, eng)
             if eff.kind == "take":
-                self._take_rect(out, eff, now - eff.start)
+                self._take_rect(out, eng, eff, now - eff.start)
         elif self._zoom:
             out = self.zoom(eng, now - self._zoom["start"])
         else:
-            out = self.rgb(eng, eng.frame())
+            # The inventory's items wait for the screen where they are drawn smaller (not
+            # behind a portrait, which covers the screen).
+            eng.items_later = eng.menu_ratio != 1 and eng.mode == "inventory" and not self._key and \
+                not (eng.messages and self._portrait_key(eng, eng.messages[0]))
+            later, buf = eng.items_later, eng.frame()
+            eng.items_later = False
+            out = self.rgb(eng, buf)
             self._frame = out
             if not eng.mode:
                 m = eng.rewind_moment()
                 self._under_scene(eng, eng.view_scene(), m.dark if m else None)
             elif eng.mode == "inventory":
-                self._under_inventory(eng, out)
+                self._under_inventory(eng, out, later)
             self._under_panel(eng)
             self.match_glow(out, eng, now)
             self.hiding_sign(out, eng)
@@ -1444,6 +1463,8 @@ class Display(Smooth):
 
     def sequence(self, eng, e, t):
         """(frame, panel shown) at time t of a travel or chapter-opening sequence."""
+        if self._softly:
+            self._arrive_softly(e, t)
         name, f, k = e.parts[-1][0], 1.0, len(e.parts) - 1
         for k, (name, ms) in enumerate(e.parts):
             if t < ms or k == len(e.parts) - 1:
@@ -1467,10 +1488,17 @@ class Display(Smooth):
             level = self._level(f if name == "tab_in" else 1)
             self._seq_redraws(eng, None, level)
             return self._faded(tab, level), True
-        if name == "clock" and self._softly:
-            self._seq_redraws(eng, None, 1)
-            self._soft_clock(eng, e, f)
-            return tab, True
+        if name == "arrive":                          # Enhanced: the new place, straight from black
+            if "arrived" not in e.cache:              # making it takes a while: from the start,
+                e.cache["arrived"], f = False, 0.0    # nothing skipped
+            elif not e.cache["arrived"]:
+                e.cache["arrived"], late = True, t - FRAME_MS
+                e.start, f = e.start + late, FRAME_MS / ms
+            room = self.rgb(eng, eng.screen_for(e.to))
+            self._slot(room, eng)
+            level = self._level(ease(f))
+            self._seq_redraws(eng, e.to, level)
+            return self._faded(room, level), True
         if name == "clock":
             out = self._clock_wipe(tab, self.rgb(eng, eng.screen_for(e.to)), f)
             self._seq_redraws(eng, None, 1)
@@ -1483,6 +1511,9 @@ class Display(Smooth):
         level = self._level(f if name == "pic_in" else 1 - f if name == "pic_out" else 1.0)
         self._seq = (pic, 0 if level >= 1 else round(255 * (1 - max(0.0, level))))
         if level < 1:
+            v = max(0.0, level)                       # the title and sentence fade with the picture
+            self._ops = [op[:4] + (v if op[5] == "title" else tuple(round(c * v) for c in op[4]), op[5])
+                         if op[4] is not None else op for op in self._ops]
             return self._faded(out, level), False
         return out, False
 
@@ -1499,6 +1530,14 @@ class Display(Smooth):
 
     def _intro_text(self, eng, e, out, pal, name, f, done, t):
         pieces = self.title(eng, pal)
+        later = eng.menu_ratio != 1                   # smaller at the big resolutions
+        if later:
+            if pieces:
+                level = min(1.0, f * 1.25) if name == "title" else 1.0
+                self._put_title(pieces, level, name != "title")
+            if name == "title":
+                return
+            pieces = []
         if name == "title":                           # dark shadows coming up, then the title
             level = min(1.0, f * 1.25)
             for img, shadow, x, y in pieces:
@@ -1512,9 +1551,13 @@ class Display(Smooth):
             out.blit(img, (x, y))
             self._title_redraw(e, out, img, x, y, 1.0, True)
         text = e.text.replace("…", "...")
-        w = self.big.width(text)
-        x = max(0, (SCREEN_W - w) // 2)
-        box = (max(0, x - 4), 177, min(SCREEN_W - 1, x + w + 4) - max(0, x - 4) + 1, 16)
+        big = self.speech_font()
+        w = big.width(text)
+        x = max(0, (SCREEN_W - w) // 2 if big is self.big else (SCREEN_W - w) / 2)
+        left, right = int(max(0, x - 4)), math.ceil(min(SCREEN_W - 1, x + w + 4))
+        high = 16 if big is self.big else math.ceil(10 * big.ratio) + 6   # letters 10 rows high
+        y = 180 if big is self.big else 185 - 5 * big.ratio
+        box = (left, 185 - high // 2, right - left + 1, high)
         level = f if name == "box" else 1.0
         dark = pygame.Surface(box[2:], pygame.SRCALPHA)
         dark.fill((0, 0, 0, round(170 * level)))
@@ -1522,7 +1565,44 @@ class Display(Smooth):
         if name == "box":
             return
         n = len(text) if "type" in done else int(len(text) * e.typed(t))
-        self.big.draw(out, text[:n], x, 180, INTRO_TEXT)
+        big.draw(out, text[:n], x, y, INTRO_TEXT)
+
+    def _put_title(self, pieces, shadow, letters):
+        """The chapter's title for the screen, smaller by the steps the text takes, about its
+        own middle. `shadow` 0..1: how dark its shadow is yet."""
+        k = self.hires_k
+        px = letter_px(k)
+        area = pieces[0][0].get_rect(topleft=pieces[0][2:])
+        area = area.unionall([img.get_rect(topleft=(x, y)) for img, _, x, y in pieces])
+        cx, cy = area.x + area.w / 2, area.y + area.h / 2
+        redrawn = bool(self.__dict__.get("_rm_active"))
+        cache, made = self.__dict__.setdefault("_title_big", {}), []
+        for img, _, x, y in pieces:
+            key = (id(img), k, redrawn)
+            if key not in cache:
+                big = self._patches().hires(img) if redrawn else None
+                if big is None:                       # the original's pixels, kept square
+                    big = pygame.transform.scale(img, (img.get_width() * 2 * k, img.get_height() * 2 * k))
+                size = (round(img.get_width() * px), round(img.get_height() * px))
+                big = pygame.transform.smoothscale(big.convert_alpha(), size)
+                dark = big.copy()
+                dark.fill((0, 0, 0, 255), special_flags=pygame.BLEND_RGBA_MULT)
+                cache[key] = (big, dark, img)
+            made.append(cache[key][:2] + ((x - cx) * px, (y - cy) * px))
+        self._ops.append(((made, px, shadow, letters), "", cx, cy, 1.0, "title"))
+
+    def _draw_title(self, window, part, cx, cy, k, ox, oy, level):
+        made, px, shadow, letters = part
+        for big, dark, x, y in made:
+            at = ox + round(cx * k + x), oy + round(cy * k + y)
+            dark.set_alpha(round(255 * shadow))
+            window.blit(dark, (at[0] + round(2 * px), at[1] + round(4 * px)))
+            if letters:
+                if level < 1:
+                    v = round(255 * max(0.0, level))
+                    big = big.copy()
+                    big.fill((v, v, v, 255), special_flags=pygame.BLEND_RGBA_MULT)
+                window.blit(big, at)
 
     def _title_redraw(self, e, out, img, x, y, shadow, letters):
         """The remaster: a piece of the chapter title redrawn, its shadow cast by the redrawn
@@ -1582,6 +1662,12 @@ class Display(Smooth):
         f = found or eng.found
         if not f or (found is None and not eng.found_box()):
             return
+        small = eng.menu_ratio != 1
+        if small:                                     # smaller at the big resolutions: a layer
+            surf = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+            if mouse is not None:
+                mouse = eng.found_point(*mouse)
+        icons = []
         x, y, w, h = f["x"], FOUND_Y, FOUND_W + 1, FOUND_H + 1
         pygame.draw.rect(surf, PANEL, (x, y, w, h))
         pygame.draw.rect(surf, PANEL_EDGE, (x, y, w, h), 1)
@@ -1602,9 +1688,14 @@ class Display(Smooth):
             if g:
                 img = self.sprite(eng, eng.objects, n - 1)
                 at = (cx - img.get_width() // 2, cyy - img.get_height() // 2)
+                if small:
+                    icons.append((self._icon(eng, g, letter_px(self.hires_k)),) + at)
+                    continue
                 surf.blit(img, at)
                 pics.append((g,) + at)
         self._under_objects(eng, surf, pics)          # and their redrawn pictures
+        if small:
+            self._put_layer(surf, [], letter_px(self.hires_k), eng.found_centre(f), icons=icons)
         if found is None:
             hit = eng.found_at(*mouse) if mouse is not None else None
             if hit:
@@ -1620,11 +1711,15 @@ class Display(Smooth):
                 pygame.draw.polygon(surf, ARROW_RED, [(ax + 5, ay + 12), (ax + 1, ay + 6), (ax + 4, ay + 6), (ax + 4, ay + 2),
                                                       (ax + 7, ay + 2), (ax + 7, ay + 6), (ax + 10, ay + 6)])
 
-    def _take_rect(self, surf, e, t):
+    def _take_rect(self, surf, eng, e, t):
         """0x6f5d: an XOR outline from the item's box to a 2 x 2 point in the slot, centre and
         size moving in a straight line, 16 steps (step 16, the point itself, is not drawn)."""
         from .engine import TAKE_TO
         x1, y1, x2, y2 = e.box
+        r = eng.menu_ratio
+        if r != 1:                                    # from where the smaller box shows it
+            fx, fy = eng.found_centre(e.found)
+            x1, x2, y1, y2 = fx + (x1 - fx) * r, fx + (x2 - fx) * r, fy + (y1 - fy) * r, fy + (y2 - fy) * r
         k = min(15, int(16 * t / e.duration))
         if self._softly:
             k = 16 * t / e.duration
@@ -1695,6 +1790,8 @@ class Display(Smooth):
                     starts = [y for y in left if y - 1 not in left]
                     ends = [y + 1 for y in left if y + 1 not in left]
                     self._ops.append(op[:4] + (list(zip(starts, ends)), "layer"))
+                    continue
+                if op[5] in ("icon", "title"):
                     continue
                 top, h = int(op[3]), int(op[0].h) - 1       # the letters' height
                 if top + h <= height + 1 and \
@@ -1940,10 +2037,48 @@ class Display(Smooth):
             text, self._ops = self._ops, before
         self._put_layer(layer, text, letter_px(self.hires_k), eng.menu_centre())
 
-    def _put_layer(self, layer, text, px, centre, at=None):
+    def _icon(self, eng, frame, px):
+        """An object's picture for the screen, px screen pixels a pixel: the redrawn one when
+        there is one (and they are on)."""
+        redrawn = bool(self.__dict__.get("_rm_active"))
+        key = (id(frame), id(eng.pal), px, redrawn)
+        cache = self.__dict__.setdefault("_icons", {})
+        if key not in cache:
+            from .remaster import frame_surface
+            tile = frame_surface(frame, eng.pal)
+            big = self._patches().hires(tile) if redrawn and tile is not None else None
+            size = (frame.w * px, frame.h * px)
+            img = None if tile is None else pygame.transform.smoothscale(big.convert_alpha(), size) \
+                if big is not None else pygame.transform.scale(tile, size)
+            cache[key] = (img, frame)                 # (the frame kept: the key is its id)
+        return cache[key][0]
+
+    def _put_icons(self, eng, pics):
+        """The inventory's items, each smaller about its own middle."""
+        px = letter_px(self.hires_k)
+        for f, x, y in pics:
+            img = self._icon(eng, f, px)
+            if img is not None:
+                self._ops.append((img, "", x + f.w / 2, y + f.h / 2, None, "icon"))
+
+    def _draw_icon(self, window, img, x, y, k, ox, oy, alpha):
+        w, h = img.get_size()
+        at = pygame.Rect(ox + round(x * k - w / 2), oy + round(y * k - h / 2), w, h)
+        shades = [(pygame.Rect(ox + r[0] * k, oy + r[1] * k, r[2] * k, r[3] * k).clip(at), c[3])
+                  for r, c in self._shades]
+        shades = [(r.move(-at.x, -at.y), a) for r, a in shades if r.w and r.h]
+        if shades or alpha < 255:
+            img = img.copy()
+            for r, a in shades:                       # under a line's dark box
+                v = 255 - a
+                img.fill((v, v, v, 255), r, special_flags=pygame.BLEND_RGBA_MULT)
+            img.set_alpha(alpha)
+        window.blit(img, at)
+
+    def _put_layer(self, layer, text, px, centre, at=None, icons=()):
         """Keep `layer` and its text for the screen, at px screen pixels a pixel, its point
         `centre` on the picture's point `at` (the same one unless given)."""
-        self._ops.append(({"layer": layer, "text": text, "px": px, "centre": centre}, "",
+        self._ops.append(({"layer": layer, "text": text, "px": px, "centre": centre, "icons": icons}, "",
                           *(at or centre), None, "layer"))
 
     def _draw_layer(self, window, part, x, y, k, ox, oy, alpha, spans=None):
@@ -1952,6 +2087,8 @@ class Display(Smooth):
         if "image" not in part:                       # once: a loaded game rolls down over it
             box = part["layer"].get_bounding_rect()
             img = pygame.transform.scale(part["layer"].subsurface(box), (box.w * px, box.h * px))
+            for icon, x1, y1 in part["icons"]:        # its objects' pictures
+                img.blit(icon, ((x1 - box.x) * px, (y1 - box.y) * px))
             self._draw_text(img, part["text"], px, -box.x * px, -box.y * px, 255)
             part["image"] = img, box
         img, box = part["image"]
@@ -2054,13 +2191,37 @@ class Display(Smooth):
         if getattr(self, "_cursor_layer", None) is not None:
             surf = self._cursor_layer
         if eng.square:
-            surf.blit(self.sprite(eng, eng.cursors, eng.square_frame()), eng.square)
-            r = eng.square_button_at(*mouse)           # the button under the pointer (recording of the original)
+            img, (sx, sy) = self.sprite(eng, eng.cursors, eng.square_frame()).copy(), eng.square
+            r = eng.square_button_at(*eng.square_point(*mouse))   # the button under the pointer (recording of the original)
             if r:
-                pygame.draw.rect(surf, BUTTON_RED, (r[0], r[1], r[2] - r[0] + 1, r[3] - r[1] + 1), 1)
+                pygame.draw.rect(img, BUTTON_RED, (r[0] - sx, r[1] - sy, r[2] - r[0] + 1, r[3] - r[1] + 1), 1)
+            self._point(surf, img, (sx, sy), eng.square_centre())
         bank, idx, shift, centred = eng.pointer(mouse)
         img = self.sprite(eng, bank, idx, shift)
         x, y = mouse
         if centred:
             x, y = x - img.get_width() // 2, y - img.get_height() // 2
-        surf.blit(img, (x, y))
+        self._point(surf, img, (x, y), mouse)
+
+    def _point(self, surf, img, at, anchor):
+        """A piece of the pointer at `at`; at the big resolutions it is kept for the screen, drawn
+        smaller about `anchor`, by the same steps as the text (letter_px)."""
+        k = getattr(self, "hires_k", 0)
+        if self._cursor_layer is None or letter_px(k) == k:
+            surf.blit(img, at)
+        else:
+            self._pointers.append((img, at, anchor))
+
+    def _draw_pointers(self, window, k, ox, oy, alpha):
+        px, parts = letter_px(k), []
+        for img, (x, y), (ax, ay) in self._pointers:
+            big = pygame.transform.scale(img, (img.get_width() * px, img.get_height() * px))
+            if alpha < 255:
+                big.set_alpha(alpha)
+            parts.append((big, (ox + round(ax * k + (x - ax) * px), oy + round(ay * k + (y - ay) * px))))
+        under = parts[0][0].get_rect(topleft=parts[0][1])
+        under = under.unionall([big.get_rect(topleft=at) for big, at in parts]).clip(window.get_rect())
+        if self.soft and under.w and under.h:         # what they cover (keep_shown)
+            self._beneath = window.subsurface(under).copy(), under.topleft
+        for big, at in parts:
+            window.blit(big, at)

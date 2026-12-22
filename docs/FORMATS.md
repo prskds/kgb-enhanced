@@ -100,17 +100,17 @@ the studio (31) start dark; the script clears the bit when a light is switched o
 The file list for a chapter is not in the exe but in `LANGn.SQX` (a small code overlay, org 0x100): a table
 of 4 chapter entries at 0xd1, each a 0-terminated list of name pointers. Chapters 1-3 load `CHAPnX.WRQ`,
 `CHAPnX.PHZ`, `CHAPnX.SQX`, `OBn.ANC`; data chapter 4's list is only `ERROR.SQX`. The exe also names
-`CHAP4.PAC`, `MAP4.PAC` and `TABANG.SCR`; none of them (nor `ERROR.SQX`, `CHAP2F.PHZ`) ship in this release,
-yet the full game is playable from it. The next chapter is chosen by the script: it writes the number to
+`CHAP4.PAC`, `MAP4.PAC` and `TABANG.SCR`; none of them (nor `ERROR.SQX`, `CHAP2F.PHZ`) are in the beta,
+which this describes. The next chapter is chosen by the script: it writes the number to
 `cur+0x3a` (var `0x1092`; values 0xfc-0xff are menu actions: new game / restore / restart chapter / quit),
 and the main loop then calls `start_chapter`; if loading fails it shuts down (exit path @0x00a4).
-CHAP1 sets 2, CHAP2 sets 3, CHAP3 sets 4 (CHAP3A.SQX @0x488d) - so data chapter 4 looks like a leftover
-slot that ends the game.
+CHAP1 sets 2, CHAP2 sets 3, CHAP3 sets 4 (CHAP3A.SQX @0x488d); with no chapter 4 to load, the beta ends there.
 Story chapters (per a full playthrough): 1 Golitsin's office / Kursk street = data chapter 1 (49 rooms);
 2 Leningrad, Ladoga park, warehouse, hotel = data chapter 2 (54 rooms); 3 the ship Viktor Matsnev = data
 chapter 3 (10 rooms, only 427 distinct phrases). Story chapter 4 (dock, mental asylum, art gallery) has no
-rooms, dialogue or script in the 1992 release: it ends after chapter 3.
-**Chapter 4 ships with the expanded CD release, *Conspiracy*** (`CSPPRG.EXE`): `CHAP4.PAC` (41 rooms),
+rooms, dialogue or script in the beta, the only release without it.
+**Chapter 4 is in both full releases**, KGB on floppy disks (`CHAP4.PAC`, `OB4.ANC`, `CHAP4A.WRQ/PHZ/SQX`)
+and *Conspiracy* on CD (`CSPPRG.EXE`). Conspiracy has `CHAP4.PAC` (41 rooms),
 `MAP4.PAC`, `OB4.ANC`, `TABANG.SCR`, `CHAP4x.WRQ/PHZ/SQX` for languages A, U, F, D, S, and `LANG0-4.SQX`
 that list all four chapters (plus per-language `THxn.SQX` files). Its files use the same formats: the pack parses
 with `kgb/pac.py`, and script sections 0-3 of `CHAP4A.SQX` parse exactly (section 4 runs into trailing data, as

@@ -120,6 +120,13 @@ class Remaster:
     def __bool__(self):
         return bool(self.keys)
 
+    def take(self, surf):
+        """hires(surf), not kept here: for pictures shown once, which their user keeps."""
+        key = fingerprint(surf)
+        out = self.hires(surf, key)
+        self._done.pop(key, None)
+        return out
+
     def hires(self, surf, key=None):
         """The redrawn picture (4x) for a 1x picture, or None when there is no patch for it."""
         import pygame
@@ -215,7 +222,8 @@ def people_parts(room, hide, show):
 def pictures(game):
     """(name, 1x surface) of every picture the remaster covers in one game copy: each room's
     background without characters, every character's sprite in each room, the panel, every
-    object of the inventory, every talking frame of every portrait, the full-screen pictures. Drawn exactly as the game draws them, so the fingerprints match."""
+    object of the inventory, every talking frame of every portrait, the full-screen pictures, the
+    opening's (Cryo's logo as it builds up, the title's frames). Drawn exactly as the game draws them, so the fingerprints match."""
     import pygame
     from .display import Portrait
     from .engine import PORTRAITS, SCREEN_W, VIEW_H
@@ -292,6 +300,11 @@ def pictures(game):
             s.set_palette([tuple(c) for c in ppal])
             s.get_buffer().write(bytes(pix[:SCREEN_W * 200]).ljust(SCREEN_W * 200, b"\0"), 0)
             yield "scr_%s" % n[:-4].upper(), s.convert(24)
+    from .title import cryo_logos, title_frames
+    for n, img in enumerate(cryo_logos(game)):
+        yield "cryo_%02d" % n, img
+    for n, img in enumerate(title_frames(game)[2]):
+        yield "sek_%02d" % n, img
 
 
 def export(folder, games):

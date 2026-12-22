@@ -32,10 +32,16 @@ def redraw(path, tmp=""):
     tmp = tmp or "rm_" + s + ".png"
     if src.mode != "RGBA" or not s.startswith(("face_", "spr", "obj", "title")):
         im = src.convert("RGB")
+        if recipe.matches(s, recipe.FLAT_LOGO):
+            return steps.flat_logo(im)
         if recipe.matches(s, recipe.UNDITHER):
             im = steps.undither(im, recipe.UNDITHER_STRENGTH)
         out = comfy.upscale(im, tmp, recipe.ULTRASHARP).convert("RGB")
-        return out if out.size == (W, H) else out.resize((W, H), Image.LANCZOS)
+        out = out if out.size == (W, H) else out.resize((W, H), Image.LANCZOS)
+        if recipe.matches(s, recipe.MIXED):
+            an = comfy.upscale(im, tmp[:-4] + "_as.png", recipe.ANIMESHARP).convert("RGB").resize((W, H), Image.LANCZOS)
+            out = Image.blend(an, out, 1 - recipe.ANIME_SHARE)
+        return out
     im = src.convert("RGBA")
     if recipe.matches(s, recipe.UNDITHER):
         im = steps.undither(im, recipe.UNDITHER_STRENGTH)

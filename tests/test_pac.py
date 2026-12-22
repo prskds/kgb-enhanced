@@ -489,6 +489,76 @@ class Conversations(unittest.TestCase):
         eng.click(cx, cy)                                      # taken back
         self.assertEqual(vm.field(3, 10, V.ITEM_OWNER), V.CARRIED)
 
+    def test_the_bed_is_for_sleeping_when_tired(self):
+        """Chapter 2: a click on the bed in your hotel room uses it when that puts you to sleep
+        (the spy-hole found, Chapkin not come yet), and looks at it at any other time."""
+        from kgb import vm as V
+        bed = (V.LINK, 22)
+        for found, dead, in_bathroom, seen, sleeps in ((True, 0, 0, 0, True), (False, 0, 0, 0, False),
+                                                       (True, 3, 1, 0, False), (True, 0, 2, 0, False),
+                                                       (True, 0, 0, 1, False)):
+            eng = self.engine(2, 1)
+            vm = eng.vm
+            if found:
+                vm.mark_said(0xC000 | 1731)
+            r = vm.record(1, 15)
+            vm.data[r + 1] = vm.data[r + 1] & 0x0F | dead << 4
+            vm.data[r + V.CHR_ROOM] = in_bathroom
+            vm.data[vm.cur + 0x86] = seen
+            eng.messages.clear()
+            case = (found, dead, in_bathroom, seen)
+            self.assertEqual(eng.default_verb(bed), V.USE if sleeps else V.INSPECT, case)
+            self.assertEqual(eng.default_verb((V.LINK, 37)), V.INSPECT)      # another bed
+            eng.do(V.USE, *bed)
+            self.assertEqual(any("fast asleep" in str(m) for m in eng.messages), sleeps, case)
+
+    def test_chapkin_kills_you_without_a_distraction(self):
+        """Chapkin in the hotel bathroom: killed with nothing ready to distract him, a last line
+        says so; not when the recorder was ready in the bedroom, nor with warnings off."""
+        import struct
+        from kgb import vm as V
+        hint = "Perhaps you should have set up a distraction ahead of time!"
+        ready, talk, hard = (1, 0, 0, 1), "I'm ready to talk, comrade.", "I'd rather do it the hard way."
+        plays = "Your recorder starts to play in the bedroom."
+        wall = "Nobody. I noticed the two-way mirror."
+        # (room, owner, recording, on voice playback), headphones in, answers, warnings, hint?
+        for (room, owner, rec, voice), phones, answers, warnings, want in (
+                (ready, False, [talk], True, False),                       # it plays: not dead yet
+                (ready, False, [hard], True, False),                       # ready, but unused
+                (ready, True, [talk, wall], True, True),                   # headphones left in
+                ((1, 0, 0, 0), False, [talk, wall], True, True),           # on manual
+                ((1, 0, 1, 1), False, [talk, wall], True, True),           # recording
+                ((20, 0, 0, 1), False, [talk, wall], True, True),          # left at the park
+                ((0, 250, 0, 1), False, [talk], True, True),               # carried: plays on you
+                ((20, 0, 0, 1), False, [hard], True, True),
+                ((20, 0, 0, 1), False, [talk, wall], False, False)):       # warnings off
+            eng = self.engine(2, 2)
+            eng.options["warnings"] = warnings
+            vm, d = eng.vm, eng.vm.data
+            r = vm.record(3, 27)
+            d[r + V.ITEM_ROOM], d[r + V.ITEM_OWNER] = room, owner
+            d[r] = d[r] & ~0x08 | (0x08 if rec else 0)
+            struct.pack_into("<H", d, r + 14, voice)
+            d[vm.record(3, 9) + V.ITEM_OWNER] = 255 if phones else V.CARRIED
+            d[vm.record(1, 15) + V.CHR_ROOM] = 2
+            d[vm.cur + V.CUR_CHR] = 15
+            eng.messages.clear()
+            vm.converse(15, 1)
+            eng._settle()
+            case, said = (room, owner, rec, voice, phones, answers, warnings), []
+            for answer in answers:
+                eng.messages.clear()
+                entry, _, _, kids = next(c for c in vm.choices() if eng._choice_text(c[1]) == answer)
+                eng.choose(entry, kids)
+                said += [str(m) for m in eng.messages]
+            self.assertEqual(any(s.startswith(plays) for s in said), case[:5] == (*ready, False) and talk in answers, case)
+            died = [i for i, s in enumerate(said) if s.startswith("Chapkin clubs you")]
+            self.assertEqual(len(died), 0 if any(s.startswith(plays) for s in said) else 1, (case, said))
+            self.assertEqual(said.count(hint), int(want), (case, said))
+            if want:
+                self.assertEqual(said[died[0] + 1], hint)
+                self.assertEqual(next(m for m in eng.messages if str(m) == hint).speaker, 0)
+
     def test_chapkin_is_named_at_the_park(self):
         """The port's own (chapter 2): at Ladoga Park a line of narration says the man meeting
         Romeo's contact looks like Chapkin, between the contact's line and his."""
@@ -1404,6 +1474,54 @@ class Conversations(unittest.TestCase):
         self.assertEqual(vm.field(1, 4, V.CHR_ROOM), 1)
         self.assertIsNone(eng.verb_mode)
 
+    def test_a_new_place_fades_in(self):
+        """Enhanced: after a journey's picture the new place comes up from black, panel and all,
+        with no empty panel or clock wipe, ending as the room is; Classic keeps the original's."""
+        import pygame
+        from kgb.display import Display
+        from kgb.engine import Effect, TRAVEL_PICTURES
+        pygame.init()
+        k = 3
+        win = pygame.display.set_mode((320 * k, 200 * k))
+        for enhanced in (True, False):
+            eng = self.engine(1)
+            eng.messages.clear()
+            eng.tail_effects.clear()
+            eng._effects.clear()
+            eng.options["graphics"] = "enhanced" if enhanced else "classic"
+            d = Display(eng.game, animate=False)
+            eng.display, d.hires_k, d.soft = d, k if enhanced else 0, True
+            here = eng.live_scene()
+            e = Effect("travel", here, to=here, picture=TRAVEL_PICTURES[0])
+            eng.tail_effects.append(e)
+
+            def show(t):
+                f = d.compose(eng, None, t)
+                win.blit(pygame.transform.scale(f, win.get_size()), (0, 0))
+                if enhanced:
+                    d._draw_rooms(win, k, 0, 0)
+                    d.draw_remaster(win, f, k, 0, 0)
+                    d.draw_hires(win, k, 0, 0)
+                return sum(pygame.transform.average_color(win.subsurface((0, 0, 320 * k, 149 * k)))[:3])
+
+            show(1000)
+            names = [n for n, _ in e.parts]
+            self.assertEqual("arrive" in names, enhanced)
+            self.assertEqual("clock" in names or "tab" in names, not enhanced)
+            if not enhanced:
+                continue
+            at = e.start + e.part_start("arrive")
+            self.assertEqual(show(at - 20), 0)
+            levels = [show(at + 200)]                  # a slow first frame skips nothing
+            at = at + 400
+            levels += [show(at + 16 * i) for i in range(48)]
+            self.assertLess(levels[1], 6)
+            self.assertEqual(levels, sorted(levels))
+            self.assertLess(max(b - a for a, b in zip(levels, levels[1:])), 14)
+            after = show(at + 2000)
+            self.assertIsNone(eng.playing(at + 2000))
+            self.assertLess(abs(after - levels[-1]), 6)
+
     def test_smooth_transitions(self):
         """Enhanced: each transition starts on the old picture, ends on the new one, and changes
         a little in between at every frame; Classic keeps the original's steps."""
@@ -1963,6 +2081,138 @@ class SettingsMenu(unittest.TestCase):
                          pygame.image.tostring(before.subsurface(same), "RGB"))
         self.assertNotEqual(set(before.get_at((800, y))[:3] for y in range(1000)), {SAVES_BG})
 
+    def test_the_pointer_and_square_are_smaller_at_big_resolutions(self):
+        """The pointer about the spot it points at, the square about its middle; a click picks
+        the button that is seen there."""
+        import pygame
+        from kgb.display import Display, letter_px
+        from kgb.engine import SQUARE_BUTTONS, SMART
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng, d = self.eng, Display(self.eng.game, animate=False)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng._effects.clear()
+        for k in (3, 5, 7, 10):
+            d.hires_k, px = k, letter_px(k)
+            eng.square = None
+            d.compose(eng, (160, 80))
+            self.assertEqual(len(d._pointers), int(px != k))
+            self.assertEqual(bool(d._cursor_layer.get_bounding_rect().w), px == k)
+            blank = pygame.Surface((320 * k, 200 * k))
+            d._ops = []
+            d.draw_hires(blank, k, 0, 0)                         # the pointer alone
+            word = eng.cursors[eng.pointer((160, 80))[1]]
+            seen = pygame.mask.from_threshold(blank, (0, 0, 0), (1, 1, 1))
+            seen.invert()
+            box = seen.get_bounding_rects()
+            all_ = box[0].unionall(box[1:])
+            self.assertLessEqual(all_.w, word.w * px)
+            self.assertTrue(all_.collidepoint(160 * k, 80 * k))
+            for n, (x1, x2, y1, y2) in enumerate(SQUARE_BUTTONS):
+                eng.right_click(160, 80)
+                d.compose(eng, (160, 80))
+                self.assertEqual(len(d._pointers), 2 * int(px != k))
+                (cx, cy), (sx, sy) = eng.square_centre(), eng.square
+                at = (int(cx + (sx + (x1 + x2 + 1) / 2 - cx) * eng.menu_ratio),
+                      int(cy + (sy + (y1 + y2 + 1) / 2 - cy) * eng.menu_ratio))
+                self.assertEqual(eng.square_button_at(*eng.square_point(*at)),
+                                 (sx + x1, sy + y1, sx + x2, sy + y2))
+                eng.click(*at)
+                self.assertIsNone(eng.square)
+                self.assertEqual(eng.verb_mode, None if n == SMART else n)
+
+    def test_the_take_box_and_items_are_smaller_at_big_resolutions(self):
+        """The box of things found, about its middle, clicked where it is seen; the inventory's
+        items, each about its own, dark under a line's box."""
+        import pygame
+        from kgb import vm as V
+        from kgb.display import Display, letter_px
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng, d = self.eng, Display(self.eng.game, animate=False)
+        def quiet():
+            eng.messages.clear()
+            eng.tail_effects.clear()
+            eng._effects.clear()
+        quiet()
+        items = eng.vm.inventory()[:3]
+        took = []
+        eng._take_found = lambda item, rect: took.append(item)
+        for k in (3, 5, 7, 10):
+            d.hires_k, px = k, letter_px(k)
+            eng.mode, eng.found = None, {"target": (V.ROOM, 1), "items": items, "scroll": 0, "x": 90}
+            d.compose(eng, (0, 0))
+            layers = [op for op in d._ops if op[5] == "layer"]
+            self.assertEqual(len(layers), int(px != k))
+            cx, cy = eng.found_centre()
+            took.clear()
+            for i, (x, y), _ in eng.found_spots():
+                at = int(cx + (x - cx) * eng.menu_ratio), int(cy + (y - cy) * eng.menu_ratio)
+                self.assertIn(eng.name(V.ITEM, i).split()[-1], eng.status(at))
+                eng.click(*at)
+            self.assertEqual(took, items)
+            eng.click(2, 2)                                      # outside: closed
+            self.assertIsNone(eng.found)
+            eng.mode = "inventory"
+            d.compose(eng, (0, 0))
+            icons = [op for op in d._ops if op[5] == "icon"]
+            self.assertEqual(len(icons), len(eng.inventory_items()) if px != k else 0)
+            self.assertFalse(eng.items_later)
+            for (img, _, x, y, _, _), (f, fx, fy) in zip(icons, eng.inventory_items()):
+                self.assertEqual(img.get_size(), (f.w * px, f.h * px))
+                self.assertEqual((x, y), (fx + f.w / 2, fy + f.h / 2))
+            if icons:
+                img, _, x, y = icons[0][:4]
+                lit, dark = (pygame.Surface((320 * k, 200 * k)) for _ in range(2))
+                d._draw_icon(lit, img, x, y, k, 0, 0, 255)
+                d._shades = [((0, 0, 320, 149), (0, 0, 0, 128))]
+                d._draw_icon(dark, img, x, y, k, 0, 0, 255)
+                self.assertLess(sum(pygame.transform.average_color(dark)[:3]) +
+                                sum(dark.get_at((int(x * k), int(y * k)))[:3]),
+                                1 + sum(pygame.transform.average_color(lit)[:3]) +
+                                sum(lit.get_at((int(x * k), int(y * k)))[:3]))
+
+    def test_the_chapter_opening_is_smaller_at_big_resolutions(self):
+        """The opening's title and its sentence, by the speech's steps; both fade out with the
+        picture."""
+        import pygame
+        from kgb.display import Display, INTRO_TEXT, letter_px
+        from kgb.engine import Engine
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        for chapter in (1, 2):
+            eng = Engine(CSP, chapter)
+            eng.options["graphics"] = "enhanced"
+            d = Display(eng.game, animate=False)
+            intro = (eng.messages[0].effects if eng.messages else eng.tail_effects)[0]
+            for k in (3, 5, 7, 10):
+                d.hires_k, px = k, letter_px(k)
+                out = pygame.Surface((320, 200))
+                pic, pal = d.picture(intro.picture)
+                def at(part, more=0):
+                    d._ops = []
+                    d.compose(eng, None, None)
+                    d._ops, d._title_unders = [], []
+                    d.sequence(eng, intro, intro.part_start(part) + more)
+                    return [op for op in d._ops if op[5] == "title"], [op for op in d._ops if op[5] == "edge"]
+                title, text = at("text")
+                self.assertEqual(len(title), int(px != k))
+                self.assertEqual(len(text), 1)
+                font, words, x, y = text[0][:4]
+                self.assertEqual(getattr(font, "px", k), px)
+                self.assertAlmostEqual(x * 2 + font.width(words), 320, delta=2)
+                for made, tpx, _, letters in (op[0] for op in title):
+                    self.assertTrue(tpx == px and letters)
+                    self.assertTrue(all(abs(b.get_width() - i.get_width() * tpx) <= 1
+                                        for (b, *_), (i, *_) in zip(made, d.title(eng, pal))))
+                title, text = at("pic_out", 1000)
+                self.assertLess(sum(text[0][4]), sum(INTRO_TEXT) / 2)
+                self.assertTrue(all(op[4] < 0.5 for op in title))
+
     def test_the_menus_are_smaller_at_big_resolutions(self):
         """Enhanced: the same steps as the speech; a click lands on the row that is seen there."""
         import pygame
@@ -2290,6 +2540,61 @@ class OpeningTitle(unittest.TestCase):
             self.assertEqual(len(o.sections), 3)          # cryo, virgin, title with its credits
             self.assertIsNone(o.next_section(o.sections[2] + 100))   # a click there: the end
 
+    def test_the_opening_at_the_screens_size(self):
+        """Enhanced: the logos, title and credits made at the size of the screen (Sharp): the
+        redrawn pictures where there are patches, the credits' letters whole pixels of their own
+        size, coming and going smoothly; without patches the originals."""
+        import pygame
+        from kgb.display import Display, letter_px
+        from kgb.remaster import Remaster
+        from kgb.title import FADE_STEPS, Opening, Sharp
+        g = CSP or DSK
+        if not g:
+            self.skipTest("needs a game copy")
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        o = Opening(g, Display(g))
+        rm = Remaster()
+
+        def mean(img):
+            return pygame.transform.average_color(img)[:3]
+
+        def when(kind, n=0):
+            return [p for p in o.parts if p[0] == kind][n][1] + 0.01
+
+        for k, patches in ((3, None), (4, rm), (7, rm)):
+            s, px = Sharp(o, k, letter_px(k), patches), letter_px(k)
+            for t in (when("hnm", 100), when("hnm", 262), when("hnm", -1), when("logo"),
+                      when("frame", 4), o.music_at + 1):
+                big, one = s.frame(t), o.frame(t)
+                self.assertEqual(big.get_size(), (320 * k, 200 * k))
+                self.assertLess(max(abs(a - b) for a, b in zip(mean(big), mean(one))), 5, (k, t))
+                same = pygame.transform.scale(one, big.get_size())
+                differs = pygame.image.tostring(big, "RGB") != pygame.image.tostring(same, "RGB")
+                self.assertEqual(differs, bool(patches), (k, t))
+            title, page = s.frame(o.music_at + 1), o.credits.layer(0)
+            box = page.get_bounding_rect()
+            _, start, length, _ = next(p for p in o.parts if p[0] == "credit" and p[3] == (0, FADE_STEPS))
+            full = s.frame(start + 1)
+            m = pygame.mask.from_threshold(full, (0, 0, 0), (1, 1, 1, 255), title)
+            m.invert()
+            rects = m.get_bounding_rects()
+            where = rects[0].unionall(rects[1:])
+            self.assertLessEqual(abs(where.w - box.w * px), 2 * px, k)
+            self.assertLessEqual(abs(where.h - box.h * px), 2 * px, k)
+            self.assertAlmostEqual(where.centery, (box.y + box.h / 2) * k, delta=2 * px)
+
+            def far(t):
+                return sum(abs(a - b) for a, b in zip(
+                    pygame.image.tostring(pygame.transform.smoothscale(s.frame(t), (64, 40)), "RGB"),
+                    pygame.image.tostring(pygame.transform.smoothscale(title, (64, 40)), "RGB")))
+            fade = [far(start - ms) for ms in (145, 110, 75, 40, 5)]
+            self.assertEqual(fade, sorted(fade))
+            self.assertGreater(far(start + 1), fade[0] * 3)
+            gone = [far(start + length + ms) for ms in (5, 40, 75, 110, 145)]
+            self.assertEqual(gone, sorted(gone, reverse=True))
+
     def test_credit_letters_in_the_title_colours(self):
         """Conspiracy's font has other colour numbers; over the title they are the floppy's."""
         from kgb.display import Display
@@ -2297,13 +2602,13 @@ class OpeningTitle(unittest.TestCase):
         if not CSP:
             self.skipTest("needs the Conspiracy copy")
         o = Opening(CSP, Display(CSP))
-        letters = o._credits.letters[0]
+        letters = o.credits.letters[0]
         self.assertTrue(letters)
         self.assertLessEqual(set(letters.values()), {254, 143, 177, 187, 209, 224, 242, 129})
-        shadow = set(o._credits.pages[0]) - set(letters)        # the port's drop shadow
+        shadow = set(o.credits.pages[0]) - set(letters)        # the port's drop shadow
         self.assertTrue(shadow)
-        self.assertTrue(all(o._credits.pages[0][s] != o._credits.title[s] or
-                            o._credits.title[s] == 0 for s in list(shadow)[:200]))
+        self.assertTrue(all(o.credits.pages[0][s] != o.credits.title[s] or
+                            o.credits.title[s] == 0 for s in list(shadow)[:200]))
 
     def test_cryo_logo(self):
         from kgb import hnm

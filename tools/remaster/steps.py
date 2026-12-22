@@ -200,3 +200,30 @@ def lock_to_first(src0, up0, src, up, box):
     same = np.minimum(255 - np.asarray(diff), np.asarray(area)).astype(np.uint8)
     lock = Image.fromarray(same).resize(up0.size, Image.BICUBIC).filter(ImageFilter.GaussianBlur(2))
     return Image.composite(up0, up, lock)
+
+
+def flat_logo(img, fine=16):
+    """The Virgin Games logo (RGB) at 4x: the red box with its straight edges, the signature and
+    the ring in white and the grey letters under the box, their outlines smoothed: each shape is
+    blurred at `fine` times the size and cut again at half."""
+    a = np.asarray(img).astype(int)
+    h, w = a.shape[:2]
+    size = (w * 4, h * 4)
+    green = a[..., 1]                                  # white and grey have it, red and black none
+    red = (a[..., 0] > 100) & (green < 40)
+    ys, xs = np.where(red)
+    base = np.zeros((h, w, 3), np.uint8)
+    base[ys.min():ys.max() + 1, xs.min():xs.max() + 1] = a[red][0]
+    out = Image.fromarray(base).resize(size, Image.NEAREST)
+    under = np.arange(h)[:, None] > ys.max()
+
+    def shape(mask, blur):
+        big = Image.fromarray(mask.clip(0, 255).astype(np.uint8)).resize((w * fine, h * fine), Image.NEAREST)
+        big = big.filter(ImageFilter.GaussianBlur(blur * fine)).point(lambda v: 255 if v > 127 else 0)
+        return big.resize(size, Image.BOX)
+
+    out.paste((255, 255, 255), (0, 0) + size, shape(np.where(under, 0, green), 0.95))
+    letters = Image.fromarray(np.dstack([a, np.where(green > 150, 255, 0)]).astype(np.uint8), "RGBA")
+    colour = spread(letters).convert("RGB").resize(size, Image.BICUBIC)
+    out.paste(colour, (0, 0), shape(np.where(under & (green > 100), 255, 0), 0.6))
+    return out

@@ -2,10 +2,9 @@
 
 **A clean-room Python port with upscaled graphics, which supports a classic mode.**
 
-It plays **KGB**, the 1992 adventure game by Cryo Interactive, and its expanded CD release
-**Conspiracy**, which adds a fourth chapter, from your own copy of the game. You play Captain Rukov,
-newly transferred to Department P of the KGB in Moscow in August 1991, investigating what first looks
-like a minor death.
+It plays **KGB**, the 1992 adventure game by Cryo Interactive, and **Conspiracy**, its later CD release,
+from your own copy of the game. Both have all four chapters. You play Captain Rukov, newly transferred to
+Department P of the KGB in Moscow in August 1991, investigating what first looks like a minor death.
 
 The engine reads the original game's data files and runs the original chapter scripts in a Python
 interpreter. It's written from what the files contain and from how the original program behaves: rooms,
@@ -31,13 +30,20 @@ a MIDI device. The very first start asks which you want; all of it can be change
 > obtained copy of KGB or Conspiracy. All rights to the game, its story, artwork, music and text belong
 > to their owners.
 
-Each picture shows the same moment twice: **Classic** on the left, **Enhanced** on the right.
+Each picture shows the same moment twice: **Classic** on the left, **Enhanced** on the right. On a big
+screen, Enhanced also draws its text, menus and icons smaller, so they cover less of the picture.
+
+![The title and credits](docs/images/title.png)
+The title, with the credits over it
 
 ![Chapter opening](docs/images/opening.png)
 The chapter opening, typed sentence and all
 
 ![Rukov's office](docs/images/office.png)
 Rukov's first day at Department P
+
+![Talking to Belov](docs/images/conversation.png)
+Choosing what to say to Belov
 
 ![The landing](docs/images/landing.png)
 A landing in a building on Kursk street
@@ -107,7 +113,7 @@ any name; `conspiracy`, `kgb_disk` and `kgb_beta` are ignored by git. The releas
 |---|---|---|
 | Conspiracy, the CD release | `CSPPRG.EXE` | 1-4, several languages |
 | KGB on floppy disks | `KGBPRG.EXE` and `SPRA.ANC` | 1-4, English |
-| KGB, the beta | `KGBPRG.EXE` and `SPRITES.ANC` alone | 1-3 (or 1-4), English and French |
+| KGB, the beta | `KGBPRG.EXE` and `SPRITES.ANC` alone | 1-3 only, English and French |
 
 With several copies, Conspiracy is played first, then the floppy release, then the beta; settings > Game
 settings switches. A saved game loads only in the release that made it. You can also pass a folder

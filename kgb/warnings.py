@@ -13,6 +13,8 @@ it. `py -3 -m kgb warnings` lists them. An entry says:
              ("say", phrase, room, link): in place of the script's own line `phrase`, said
              in that room about that link (or in that room, or anywhere: leave them off);
              every time, as the line would be (not kept)
+             ("after", phrases): following any of the script's own lines `phrases` (a tuple);
+             every time too
     always   True: part of the story, not a nudge; the Warnings setting does not turn it off
     first    True: on arriving only if the player has not been in the room before
     only     names of conditions (CONDITIONS below) that must all hold for it to be given
@@ -98,6 +100,14 @@ WARNINGS = [
          text="You hear frightened murmuring, but no one answers the door.",
          note="Knocking at Sytenko's door (apartment 6) after the meat shop's alarm went off: "
               "the script's \"No answer.\" (he no longer opens) says why."),
+    dict(id="chapkin-distraction", chapter=2, when=("after", (1848, 1849, 1859)),
+         unless=["distraction-ready"],
+         needs=[("room", 1, "room 205"), ("room", 2, "bathroom"), ("chr", 15, "Chapkin"),
+                ("item", 27, "the listening device"), ("item", 9, "the headphones")],
+         text="Perhaps you should have set up a distraction ahead of time!",
+         note="Killed by Chapkin in your hotel room with nothing ready to distract him: telling "
+              "him you are ready to talk only starts the recorder if it was left in the bedroom, "
+              "on voice-activated playback, without the headphones."),
 ]
 
 PASSAGES =(0x10, 0x3C)                 # link types one walks out through: doors and stairs
@@ -110,6 +120,8 @@ COCAINE, VERTO, TRASHCAN, TOILET = 6, 58, 65, 33
 CLIPBOARD, BAR_OFFICE = 36, 34          # the clipboard, in the bar office's left cupboard
 BEDROOM, BEDROOM_DOLLARS = 41, 104      # the bedroom, and its container holding the 60 dollars
 FOUND_MONEY = 3                         # the item that is money found, before it is taken
+RECEIVER, HEADPHONES, HOTEL_ROOM = 27, 9, 1     # chapter 2: the recorder-receiver, what plugs into it
+PLUGGED_IN = 255                        # the headphones' owner while they are in the receiver
 
 
 def _has_matches(vm):
@@ -126,6 +138,15 @@ def _has_recorder(vm):
 def _has_office_things(vm):
     """Both the matches and the recorder have left Golitsin's office."""
     return _has_matches(vm) and _has_recorder(vm)
+
+
+def _distraction_ready(vm):
+    """The recorder will play in the bedroom at the word "talk", as the script tests it when you
+    tell Chapkin you are ready to (condition 4 of his talk): it is there, not recording (bit 4),
+    on voice-activated playback (word 7), with no headphones plugged in."""
+    return vm.field(3, RECEIVER, V.ITEM_ROOM) == HOTEL_ROOM and \
+        not vm.field(3, RECEIVER, 0) & 0x08 and bool(vm.field(3, RECEIVER, 14, True)) and \
+        vm.field(3, HEADPHONES, V.ITEM_OWNER) != PLUGGED_IN
 
 
 def _alarm_off(vm):
@@ -201,12 +222,17 @@ CONDITIONS = {"has-matches": _has_matches, "has-recorder": _has_recorder,
               "has-clipboard": _has_clipboard, "has-bedroom-dollars": _has_bedroom_dollars,
               "office-seen": _office_seen, "sister-gone": _sister_gone,
               "cocaine-unflushed": _cocaine_unflushed,
-              "cocaine-found": _cocaine_found}
+              "cocaine-found": _cocaine_found, "distraction-ready": _distraction_ready}
 
 
 def describe(w):
     """One warning, as `py -3 -m kgb warnings` lists it."""
     kind, room = w["when"][:2]
+    if kind == "after":
+        unless = (", unless " + ", ".join(w["unless"])) if w.get("unless") else ""
+        return "%s  (chapter %d, after line %s%s)\n    \"%s\"\n    %s" % (
+            w["id"], w["chapter"], " or ".join("%d" % p for p in room), unless,
+            w["text"], w.get("note", ""))
     where = ("on first entering" if w.get("first") else "on entering") if kind == "enter" \
         else "on leaving"
     doors = w["when"][2] if len(w["when"]) > 2 else ()
@@ -288,6 +314,11 @@ class Warnings:
                     (warnings or w.get("always")) and self._due(w):
                 return w["text"]
         return None
+
+    def after(self, phrase):
+        """The port's own text to follow the script's line `phrase`, or None."""
+        return next((w["text"] for w in self.active if w["when"][0] == "after" and
+                     phrase in w["when"][1] and self._due(w)), None)
 
     def leaving(self, room, link):
         """The text that stops the player going out of `room` through `link`, or None."""

@@ -148,6 +148,7 @@ CAR, GARAGE = 53, 24              # the smugglers' car, where it is parked (chap
 WAREHOUSE_KEYPAD, WAREHOUSE_BUZZER = 134, 135
 CHAPKIN, CHAPKIN_AT_PARK = 15, 350  # chapter 2: Chapkin's first line at Ladoga Park
 HOTEL_BODY, CANAL = 4, 32          # chapter 2: the body from the hotel, the canal behind it
+HOTEL_BED, SPY_HOLE = 22, 1731      # chapter 2: the bed in your room, the line that ends your day
 BODY_IN_CANAL = "The body slips into the canal with a dull splash and sinks out of sight."
 CHAPKIN_SEEN = "A figure emerges, resembling Chapkin from his photographs at Department 7."
 GUARD, GUARD_GREETING = 10, 297     # chapter 2: the corridor guard, and Agabekov's line he borrows
@@ -1067,6 +1068,9 @@ class Engine(Hooks):
         self._chapkin_seen(phrase)
         own = self.warnings.instead(phrase, self.options["warnings"]) or self._guard_line(phrase)
         self._piece(own or self.text.get(phrase), more, self._who(narration))  # own: kgb/warnings.py
+        then = self.warnings.after(phrase) if self.options["warnings"] else None
+        if then:
+            self._piece(then, False, 0)
 
     def _mic_spared(self, phrase):
         """The port's own (chapter 2): the Department 7 guard, handing back what you left with
@@ -1344,7 +1348,18 @@ class Engine(Hooks):
             return self.verb_mode
         if self.mode == "inventory" and target[0] == V.ITEM and not self.held:
             return V.TAKE                             # "Take the rubles." (recording of the original)
+        if target == (V.LINK, HOTEL_BED) and not self.held and self._tired():
+            return V.USE
         return self.vm.default_verb(target[0], target[1], self.held)
+
+    def _tired(self):
+        """The port's own (chapter 2): the bed in your hotel room is there to be used, not looked
+        at, while using it puts you to sleep: the script's test (La239, event123), once you have
+        found the spy-hole and until Chapkin or Savinkov has come."""
+        vm = self.vm
+        return self.chapter == 2 and self.name(V.LINK, HOTEL_BED) == "the bed" and \
+            bool(vm.get(0xA000 | SPY_HOLE)) and not vm.field(1, CHAPKIN, 1) >> 4 and \
+            vm.field(1, CHAPKIN, V.CHR_ROOM) != 2 and not vm.cur_byte(0x86) | vm.cur_byte(0x87)
 
     def exit_of(self, z):
         """Room a door zone leads to from the current room (via the script's link table), or None."""
@@ -1475,6 +1490,18 @@ class Engine(Hooks):
         return {"close": (x1 + 2, cy - 7, x1 + 11, cy + 9),
                 "up": (x2 - 10, y1 + 2, x2 - 1, y1 + 16) if self.found["scroll"] else None,
                 "down": (x2 - 10, y2 - 16, x2 - 1, y2 - 2) if more else None}
+
+    def found_centre(self, found=None):
+        return (found or self.found)["x"] + FOUND_W / 2, FOUND_Y + FOUND_H / 2
+
+    def found_point(self, mx, my):
+        """Where the mouse is in the layout of the box, drawn smaller about its middle at the big
+        resolutions (as menu_point)."""
+        if not self.found or self.menu_ratio == 1:
+            return mx, my
+        cx, cy = self.found_centre()
+        return (math.floor(cx + (mx + 0.5 - cx) / self.menu_ratio),
+                math.floor(cy + (my + 0.5 - cy) / self.menu_ratio))
 
     def found_at(self, x, y):
         for i, _, (x1, y1, x2, y2) in self.found_spots():
@@ -2267,6 +2294,7 @@ class Engine(Hooks):
     def pointer(self, mouse):
         """(bank, frame, colour shift, centred) of the mouse pointer (sub_571e)."""
         if self.found_box():
+            mouse = self.found_point(*mouse)
             if any(r and r[0] <= mouse[0] <= r[2] and r[1] <= mouse[1] <= r[3]
                    for r in self.found_buttons().values()):
                 return self.cursors, CURSOR_ARROW, 0, False   # the port's own: over a button,
@@ -2306,7 +2334,7 @@ class Engine(Hooks):
         s = self.verb_text(self.default_verb(t), *t).split()
         return s[0].rstrip(".").upper() if s else ""
 
-    menu_ratio = 1       # the menus' and replies' size against the picture's (Display.compose sets it)
+    menu_ratio = 1       # the menus', replies' and square's size against the picture's (Display.compose sets it)
 
     def menu_centre(self):
         """The middle of the menu or reply panel being shown, title bar and all; None if none."""
@@ -2353,7 +2381,7 @@ class Engine(Hooks):
         if self.rewind is not None:
             return self.rewind_status(mouse)
         if self.found_box():
-            hit = self.found_at(*mouse) if mouse else None   # 0x2c0f: "Take the …"
+            hit = self.found_at(*self.found_point(*mouse)) if mouse else None   # 0x2c0f: "Take the …"
             return self._take_text(hit[0]) if hit else ""
         if self.choice_box() and self.talking_to() and not self.menu:
             return self.verb_text(V.TALK, V.CHR, self.talking_to())
@@ -2376,13 +2404,13 @@ class Engine(Hooks):
         if self.rewind is not None and not self.menu:
             return self.rewind_click(x, y)
         if self.square:
-            return self.square_click(x, y)
+            return self.square_click(*self.square_point(x, y))
         if self.messages:
             self._dismiss()
             self._next_chapter()
             return True
         if self.found_box():
-            return self.found_click(x, y)
+            return self.found_click(*self.found_point(x, y))
         x, y = self.menu_point(x, y)
         back = self.choice_back()
         if back:
@@ -2481,6 +2509,19 @@ class Engine(Hooks):
                 self.choice_box():
             return None               # nothing but the panel answers while it is up (recording)
         return next((r for r in BUTTON_OUTLINES if r[0] <= x <= r[2] and r[1] <= y <= r[3]), None)
+
+    def square_centre(self):
+        f = self.cursors[self.square_frame()]
+        return self.square[0] + f.w / 2, self.square[1] + f.h / 2
+
+    def square_point(self, mx, my):
+        """Where the mouse is in the layout of the square, drawn smaller about its middle at the
+        big resolutions (as menu_point)."""
+        if not self.square or self.menu_ratio == 1:
+            return mx, my
+        cx, cy = self.square_centre()
+        return (math.floor(cx + (mx + 0.5 - cx) / self.menu_ratio),
+                math.floor(cy + (my + 0.5 - cy) / self.menu_ratio))
 
     def square_button_at(self, x, y):
         """The square's button under the pointer as an outline rectangle (edges inclusive)."""
@@ -2620,6 +2661,13 @@ class Engine(Hooks):
         f = self.ob(self.outfit_frame())
         if f:
             out.append((f,) + FIGURE_AT)
+        return out + self.inventory_items()
+
+    items_later = False  # the items are drawn after scaling, smaller (Display._compose)
+
+    def inventory_items(self):
+        """[(OB frame, x, y)] of the items on the inventory screen."""
+        out = []
         for (kind, n), (x1, y1, x2, y2) in self.inventory_spots():
             if kind == V.ITEM and n != self.held:
                 g = self.ob(self.vm.get((0x7E << 8) | n))
@@ -2628,7 +2676,10 @@ class Engine(Hooks):
         return out
 
     def _draw_inventory(self, buf):
-        for f, x, y in self.inventory_pictures():
+        pics = self.inventory_pictures()
+        if self.items_later:
+            pics = pics[:len(pics) - len(self.inventory_items())]
+        for f, x, y in pics:
             self._blit8(buf, f, x, y, clip_h=VIEW_H)
 
     def _draw_map(self, buf):
@@ -2744,11 +2795,19 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
     click or a key fades the part on screen out quickly and goes on to the next; Esc fades out
     of all of it. False if the window was closed."""
     import pygame
-    from .title import Opening, TITLE_TUNE, SKIP_FADE_MS, _dim
+    from .display import letter_px
+    from .title import Opening, Sharp, TITLE_TUNE, SKIP_FADE_MS, _dim
     try:
         opening = Opening(eng.game, display)
     except Exception:
         return True                                   # a file it cannot read: straight to the game
+    picture, making = opening.frame, iter(())
+    k = getattr(display, "hires_k", 0)
+    if k >= 2 and eng.options.get("graphics") == "enhanced":
+        sharp = Sharp(opening, k, letter_px(k), display._patches() if display._remaster_on(eng) else None)
+        picture, making = sharp.frame, sharp.prepare()
+        while next(making, False):                    # the logos now, the title while one shows
+            pass
     clock = pygame.time.Clock()
     t0 = pygame.time.get_ticks()
     tune = False
@@ -2764,7 +2823,7 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
                     ctrl_r()
                 continue
             if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN) and fading is None:
-                img = opening.frame(t)
+                img = picture(t)
                 if img is None:
                     return True
                 esc = ev.type == pygame.KEYDOWN and getattr(ev, "key", None) == pygame.K_ESCAPE
@@ -2784,9 +2843,11 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
         if not tune and t >= opening.music_at and eng.jukebox:
             eng.jukebox.start(TITLE_TUNE)             # sub_1f32: the first tune of the table
             tune = True
-        img = opening.frame(t)
+        img = picture(t)
         if img is None:
             return True
+        if opening.part(t)[0] == "logo":              # a still picture: time to make another
+            next(making, None)
         if eng.jukebox:
             eng.jukebox.update()
         present_image(window, img)
@@ -2974,7 +3035,8 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             else:
                 window.fill((0, 0, 0))
         size = (SCREEN_W * k, SCREEN_H * k)
-        img = pygame.transform.scale(img, size)
+        if img.get_size() != size:
+            img = pygame.transform.scale(img, size)
         window.blit(img, (ox, oy))
         if after:
             after(window)
@@ -3075,6 +3137,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             pygame.quit()
             return 0
     if title and eng.chapter == 1 and room is None:
+        display.hires_k = view[0] if eng.options["graphics"] == "enhanced" else 0
         if not play_opening(eng, display, window, present_image, toggle_recording):
             finish_recordings()
             if eng.jukebox:

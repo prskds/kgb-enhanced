@@ -19,7 +19,7 @@ py -3 -m kgb remaster make work/src work/up         # the patches, into remaster
 
 `export` writes every picture the remaster covers, from every game copy found (rooms without
 their characters, the characters' sprites, portraits in each talking frame, full-screen
-pictures, inventory objects, the chapter titles and the panel), named
+pictures, inventory objects, the chapter titles, the panel and the opening's logo and title), named
 `<picture>__<fingerprint>.png`. `make` pairs them with the redrawn pictures of the same names.
 Remaking a picture the same way gives the same patch file, so only the patches of pictures
 that changed show up in git.
@@ -40,6 +40,9 @@ originals that made the patches by about 3 levels out of 255 on average (the JPE
 the patches), which doesn't show. Pictures you leave alone give back almost the same patches,
 but not byte for byte: to keep the git history small, commit only the patches you meant to change.
 
+`make` rewrites `remaster/talking.txt` from the pictures it is given, so give it all of them, or
+put that file back afterwards.
+
 ## Redrawing: what each picture gets
 
 [`recipe.py`](recipe.py) sets which picture gets which treatment; [`redraw.py`](redraw.py) runs
@@ -52,6 +55,8 @@ it and [`steps.py`](steps.py) holds the steps that need no AI model:
   tightened.
 - **Faces in sprites:** the original's own pixels, smoothed with Scale2x twice, because the
   upscalers invent faces.
+- **Cryo's logo:** the portraits' mix. **The Virgin Games logo:** no model; its flat shapes are cut again
+  with smooth outlines (`steps.flat_logo`).
 - **Greenberg's striped nose:** redrawn by SDXL from the mix, the same in all his talking frames.
 - **Inventory objects, scenery sprites and the chapter titles:** 4x-UltraSharp alone. The
   titles' dark outline is redrawn as a smooth line.

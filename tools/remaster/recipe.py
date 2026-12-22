@@ -22,6 +22,13 @@ ULTRASHARP_ONLY = ("obj", "title",
                    "spr3_009_11", "spr3_009_12", "spr3_009_13", "spr3_009_14")
 ANIME_SHARE = 0.7
 
+# Pictures without transparency that take that mix too: Cryo's logo.
+MIXED = ("cryo_",)
+
+# The Virgin Games logo: flat shapes, drawn again as smooth curves (steps.flat_logo). The
+# upscalers kept its stairs as lumps.
+FLAT_LOGO = ("scr_LOGOV",)
+
 # Random dithering calmed at 1x before upscaling (undither(), strength "A"): the ship's deck in
 # chapter 3 and the harbour seen from it.
 UNDITHER = ("room3_", "spr3_008_07", "spr3_008_08", "spr3_008_09", "spr3_008_10",

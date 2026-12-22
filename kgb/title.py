@@ -44,6 +44,10 @@ SKIP_FADE_MS = 250                     # a click: the picture fades out this fas
 CRYO_END_MS = 700                      # LOGO.EXE's last picture until the game took over (a guess)
 
 
+LOGO_COLOURS = 0xA0                    # LOGO.HNM: the rings' colours below, the logo's from here
+RINGS_ONLY = bytes(i if i < LOGO_COLOURS else 0 for i in range(256))
+
+
 def ms(ticks):
     return ticks * TICK_MS
 
@@ -95,21 +99,15 @@ class Opening:
             for pixels, pal, n in shots:
                 add("hnm", 0, (pixels, pal), n)
             pixels, pal, _ = shots[-1]
-            add("hnm", 0, (bytes(p if p >= 0xA0 else 0 for p in pixels), pal), CRYO_END_MS)  # 0xa51
+            add("hnm", 0, (bytes(p if p >= LOGO_COLOURS else 0 for p in pixels), pal), CRYO_END_MS)  # 0xa51
         if game.has("LOGOV.SCR"):
             self.sections.append(t)
             add("logo", LOGO_TICKS, display.picture("LOGOV")[0])
         self.title = None
         if game.has("KGB.SEK"):
             self.sections.append(t)
-            from . import sek
-            pal, frames = sek.decode(game.read("KGB.SEK"))
+            pal, frames, imgs = title_frames(game)
             self.pal = pal
-            imgs = []
-            for f in frames:
-                s = pygame.image.frombuffer(f, (320, 200), "P")
-                s.set_palette(pal)
-                imgs.append(s.convert(24) if pygame.display.get_surface() else s)
             for img in imgs[:-1]:
                 add("frame", SEK_FRAME_TICKS, img)
             self.title = imgs[-1]
@@ -128,9 +126,9 @@ class Opening:
                         gl.pixels = bytes(CONSPIRACY_FONT.get(c, c) for c in gl.pixels)
             text = decompress_a(game.read("GENEA.SQX"), 2)[0].decode("latin1")
             # The credits belong to the title: a click in either ends the opening.
-            self._credits = _Credits(frames[-1], game.read("KGB.SEK")[:0x300], pal)
+            self.credits = _Credits(frames[-1], game.read("KGB.SEK")[:0x300], pal)
             for p, (lines, hold) in enumerate(credit_pages(text)):
-                self._credits.add(self._page(lines, font))
+                self.credits.add(self._page(lines, font))
                 for k in range(FADE_STEPS):                       # in: blends 10, 8 ... 2
                     add("credit", FADE_STEP_TICKS, (p, k))
                 add("credit", hold, (p, FADE_STEPS))              # the page, solid
@@ -163,27 +161,29 @@ class Opening:
         """Where the part after the one on screen at t ms begins; None after the last."""
         return next((s for s in self.sections if s > t), None)
 
-    def frame(self, t):
-        """The picture at t ms. It never ends by itself: past the end the credits start over
-        (or the last picture stays); None only for an opening with nothing in it."""
+    def part(self, t):
+        """(kind, start, length, payload, t) of what is on screen at t ms. It never ends by
+        itself: past the end the credits start over (or the last picture stays); None only for
+        an opening with nothing in it."""
         if t >= self.length and self.parts:
             if self.loop_from is not None and self.length > self.loop_from:
                 t = self.loop_from + (t - self.loop_from) % (self.length - self.loop_from)
             else:
-                return self.frame(self.parts[-1][1])
-        for kind, start, length, img in self.parts:
-            if start <= t < start + length:
-                if kind == "black":
-                    return _black()
-                if kind == "hnm":
-                    if self._shot[0] is not img:
-                        s = pygame.image.frombuffer(img[0], (320, 200), "P")
-                        s.set_palette(img[1])
-                        self._shot = (img, s.convert(24) if pygame.display.get_surface() else s)
-                    return self._shot[1]
-                if kind == "credit":
-                    return self._credits.shot(*img)
-                return img
+                t = self.parts[-1][1]
+        return next((p + (t,) for p in self.parts if p[1] <= t < p[1] + p[2]), None)
+
+    def frame(self, t):
+        """The original's picture at t ms (see part); None: nothing to show."""
+        part = self.part(t)
+        if part:
+            kind, _, _, img, _ = part
+            if kind == "hnm":
+                if self._shot[0] is not img:
+                    self._shot = (img, _indexed(*img))
+                return self._shot[1]
+            if kind == "credit":
+                return self.credits.shot(*img)
+            return img
         return None
 
 
@@ -220,6 +220,15 @@ class _Credits:
                             page[s] = half[half[self.title[s]]]
         self.letters.append(letters)
         self.pages.append(page)
+
+    def layer(self, p):
+        """The page's letters (their own colours) and shadow, on nothing: for Sharp."""
+        s = pygame.Surface((320, 200), pygame.SRCALPHA)
+        letters = self.letters[p]
+        for o in self.pages[p]:
+            s.set_at((o % 320, o // 320), tuple(self.pal[letters[o]]) + (255,) if o in letters
+                     else (0, 0, 0, 191))
+        return s
 
     def _nearest(self, rgb):
         if rgb not in self._near:
@@ -270,6 +279,138 @@ class _Credits:
         return self._cache[1]
 
 
+class Sharp:
+    """The opening for Enhanced graphics, at k times: the redrawn logos and title (`patches`,
+    None: the original pictures), the rings before Cryo's logo without steps, and the credits
+    in the game's own letters, smaller at the big resolutions (as the rest of the text: letter
+    pixels of `px` screen pixels), fading in and out smoothly."""
+
+    def __init__(self, opening, k, px, patches=None):
+        self.o, self.k, self.px, self.patches = opening, k, px, patches
+        self.size = (320 * k, 200 * k)
+        self._big = {}                                # id of a picture -> it at k times
+        self._logos = {}                              # a shot's pixels -> its logo, where
+        self._page = (None, None, None)               # the page's letters, where, over the title
+        self._last = (None, None)
+
+    def _at_size(self, img):
+        if id(img) not in self._big:
+            hi = self.patches.take(img) if self.patches else None
+            big = pygame.transform.smoothscale(hi, self.size) if hi is not None else \
+                pygame.transform.scale(img, self.size)
+            self._big[id(img)] = big.convert() if pygame.display.get_surface() else big
+        return self._big[id(img)]
+
+    def _logo(self, pixels, pal):
+        """The logo of a shot, at k times, and its corner; None while there is only the rings."""
+        if pixels not in self._logos:
+            img = _logo_only(pixels, pal)
+            box = pygame.mask.from_threshold(img, (0, 0, 0), (1, 1, 1))
+            box.invert()
+            rects = box.get_bounding_rects()
+            got = None
+            if rects:
+                k = self.k
+                r = rects[0].unionall(rects[1:]).inflate(4, 4).clip(img.get_rect())
+                got = (self._at_size(img).subsurface((r.x * k, r.y * k, r.w * k, r.h * k)).copy(),
+                       (r.x * k, r.y * k))
+                self._big.pop(id(img))
+            self._logos[pixels] = got
+        return self._logos[pixels]
+
+    def prepare(self):
+        """Makes the pictures before they are needed, one at each step: first the logos (True
+        while there are more), then the title's (False)."""
+        for kind, _, _, img in self.o.parts:
+            if kind == "hnm" and img[0] not in self._logos:
+                self._logo(*img)
+                yield True
+            elif kind in ("logo", "frame") and id(img) not in self._big:
+                self._at_size(img)
+                yield kind == "logo"
+
+    def frame(self, t):
+        """The picture at t ms, at k times; None: nothing to show (Opening.frame)."""
+        part = self.o.part(t)
+        if part is None:
+            return None
+        kind, start, length, img, t = part
+        if kind == "hnm":
+            return self._shot(*img)
+        if kind == "credit":
+            return self._credits(img[0], img[1], (t - start) / length if length else 1.0)
+        return self._at_size(img)
+
+    def _shot(self, pixels, pal):
+        if self._last[0] is not pal:
+            if self.patches is None:
+                s = _indexed(pixels, pal)
+                out = pygame.transform.scale(s, self.size)
+            else:
+                rings = _indexed(pixels.translate(RINGS_ONLY), pal)
+                out = pygame.transform.smoothscale(pygame.transform.smoothscale(rings, (160, 100)), self.size)
+                logo = self._logo(pixels, pal)
+                if logo:
+                    out.blit(logo[0], logo[1], special_flags=pygame.BLEND_RGB_MAX)
+            self._last = (pal, out)
+        return self._last[1]
+
+    def _credits(self, p, step, f):
+        title = self._at_size(self.o.title)
+        if self._page[0] != p:
+            k, px = self.k, self.px
+            one = self.o.credits.layer(p)
+            box = one.get_bounding_rect()
+            layer = pygame.transform.scale(one.subsurface(box), (box.w * px, box.h * px))
+            cy = box.y + box.h / 2                    # smaller about the page's middle
+            at = (round(160 * k + (box.x - 160) * px), round(cy * k - box.h * px / 2))
+            full = title.copy()
+            full.blit(layer, at)
+            self._page = (p, (layer, at), full)
+        if step == FADE_STEPS:
+            return self._page[2]
+        level = (step + f) / FADE_STEPS if step < FADE_STEPS else 1 - (step - FADE_STEPS - 1 + f) / FADE_STEPS
+        (layer, at), out = self._page[1], title.copy()
+        layer.set_alpha(round(255 * max(0.0, min(1.0, level))))
+        out.blit(layer, at)
+        layer.set_alpha(255)
+        return out
+
+
+def _indexed(pixels, pal):
+    s = pygame.image.frombuffer(pixels, (320, 200), "P")
+    s.set_palette(pal)
+    return s.convert(24)
+
+
+def _logo_only(pixels, pal):
+    """A shot of LOGO.HNM without the rings: black but for the logo's own colours."""
+    black = [(0, 0, 0)] * LOGO_COLOURS + [tuple(c) for c in pal[LOGO_COLOURS:]]
+    return _indexed(pixels, black)
+
+
+def cryo_logos(game):
+    """Cryo's logo at each step of its building up, on black."""
+    if not game.has("LOGO.HNM"):
+        return []
+    from . import hnm
+    seen, out = set(), []
+    for pixels, pal, _ in hnm.decode(game.read("LOGO.HNM")):
+        if pixels not in seen and max(pixels) >= LOGO_COLOURS:
+            seen.add(pixels)
+            out.append(_logo_only(pixels, pal))
+    return out
+
+
+def title_frames(game):
+    """KGB.SEK's palette, its frames' pixels, and its frames as pictures."""
+    if not game.has("KGB.SEK"):
+        return None, [], []
+    from . import sek
+    pal, frames = sek.decode(game.read("KGB.SEK"))
+    return pal, frames, [_indexed(f, pal) for f in frames]
+
+
 def _black():
     s = pygame.Surface((320, 200))
     s.fill((0, 0, 0))
@@ -278,8 +419,6 @@ def _black():
 
 def _dim(img, level):
     s = img.copy()
-    shade = pygame.Surface((320, 200))
     v = int(255 * level)
-    shade.fill((v, v, v))
-    s.blit(shade, (0, 0), special_flags=pygame.BLEND_MULT)
+    s.fill((v, v, v), special_flags=pygame.BLEND_RGB_MULT)
     return s

@@ -7,8 +7,6 @@ the pictures before and after are made once, at the size of the screen, and ever
 blends or slides between them. Classic graphics keep the original's steps (Display.effect,
 Display.zoom)."""
 
-import math
-
 import pygame
 
 SCREEN_W, SCREEN_H, VIEW_H = 320, 200, 149
@@ -18,8 +16,8 @@ DOOR_MS, FIGURE_MS = 170, 330      # the outline from the door; the figure
 GLIDE = 9                          # how far (game pixels) a figure comes from its door's side
 FEATHER = 40                       # the soft edge of a wipe, in game pixels
 OUTLINE = (214, 232, 232)
+ARRIVE_MS = 800                    # a new place coming up from black
 FRAME_MS = 16
-KEY = (255, 0, 254)
 ROOMS = ("in", "out", "swap", "wipe", "diag")
 
 
@@ -148,17 +146,7 @@ class Smooth:
         e, s, t = self._blend
         view = window.subsurface((ox, oy, SCREEN_W * k, VIEW_H * k))
         w, h = view.get_size()
-        if e.kind == "clock":                         # a hand sweeping round, as _clock_wipe
-            top = s["b"].copy()
-            cx, cy, r = 160 * k, 74 * k, 400 * k
-            at = 2 * math.pi * t
-            turns = [at + i * (2 * math.pi - at) / 48 for i in range(49)]
-            if t < 1:
-                pygame.draw.polygon(top, KEY, [(cx, cy)] + [(cx + r * math.sin(d), cy - r * math.cos(d))
-                                                            for d in turns])
-            top.set_colorkey(KEY)
-            view.blit(top, (0, 0))
-        elif e.kind == "wipe":
+        if e.kind == "wipe":
             f = FEATHER * k
             x = round(ease(t / e.duration) * (w + f))  # the front; behind it the soft edge
             view.blit(s["a"], (0, 0))
@@ -239,11 +227,14 @@ class Smooth:
         self._dim = max(0.0, min(1.0, level))
         return 1.0
 
-    def _soft_clock(self, eng, e, f):
-        s = e.cache.get("soft_clock")
-        if s is None or s["k"] != self.hires_k:
-            s = e.cache["soft_clock"] = {"k": self.hires_k, "b": self._big_scene(eng, e.to, False)[0]}
-        self._blend = (Clock, s, f)
+    @staticmethod
+    def _arrive_softly(e, t):
+        """A journey and a chapter's opening end with the new place fading in from black, in
+        place of the original's empty panel and clock-hand wipe (which Classic keeps)."""
+        names = [n for n, _ in e.parts]
+        if "tab_in" in names and t < e.part_start("tab_in"):
+            e.parts = e.parts[:names.index("tab_in")] + [("arrive", ARRIVE_MS)]
+            e.duration = sum(ms for _, ms in e.parts)
 
     @staticmethod
     def _darken(surf, level):
@@ -259,7 +250,3 @@ class Smooth:
         if self._dim < 1:
             self._darken(window.subsurface((ox, oy, SCREEN_W * k, SCREEN_H * k)), self._dim)
         self._draw_fade(window, k, ox, oy)
-
-
-class Clock:
-    kind = "clock"
