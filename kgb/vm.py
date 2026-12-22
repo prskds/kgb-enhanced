@@ -802,21 +802,22 @@ class Machine:
                     p += self._w(p) & 0x7FF
 
     def converse(self, who, n):
-        """Conversation number n with `who` (@0x2468: a script ended with code n, speaker set)."""
-        rec = next((r for r in self._conv_records() if self.data[r] == who), None)
-        if rec is None:
-            return False
-        p, end = self._w(rec + 0x10), self._w(rec + 0x12)
-        for _ in range(n - 1):
-            if p >= end:
-                return False
-            p += self._w(p) & 0x7FF
-        if p >= end:
-            return False
-        self.talking, self.conv_rec, self.conv_level = who, rec, 0
-        self._conversations += 1
-        self.play(p + 2, 0, 0)
-        return True
+        """Conversation number n with `who` (@0x2468: a script ended with code n, speaker set).
+        The count runs on through all of the character's records (@0x24c5), whatever their
+        conditions: Savinkov's 9 in chapter 2 is the first of his second record."""
+        for rec in self._conv_records():
+            if self.data[rec] != who:
+                continue
+            p, end = self._w(rec + 0x10), self._w(rec + 0x12)
+            while p < end and self._w(p) & 0x7FF:
+                n -= 1
+                if n == 0:
+                    self.talking, self.conv_rec, self.conv_level = who, rec, 0
+                    self._conversations += 1
+                    self.play(p + 2, 0, 0)
+                    return True
+                p += self._w(p) & 0x7FF
+        return False
 
     def resume(self, handler):
         """After a conversation choice (@0x24cc): a topic counts as asked; then play on from

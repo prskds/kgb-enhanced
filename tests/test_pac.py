@@ -489,6 +489,74 @@ class Conversations(unittest.TestCase):
         eng.click(cx, cy)                                      # taken back
         self.assertEqual(vm.field(3, 10, V.ITEM_OWNER), V.CARRIED)
 
+    def test_savinkov_hears_what_chapkin_told_you(self):
+        """Chapter 2: with Chapkin questioned, "Yes, indeed" leads to conversation 9, which is in
+        Savinkov's second record; the talk ended there with him in the room and nothing to say."""
+        from kgb import vm as V
+        for tell in (True, False):
+            eng = self.engine(2, 1)
+            vm = eng.vm
+            for k in [*range(1731, 1890), *range(1896, 1936)]:
+                vm.mark_said(0xC000 | k)
+            vm.data[vm.cur + 2] |= 0x08                          # Chapkin has talked (L607e)
+            vm.data[vm.record(1, 15) + V.CHR_ROOM] = 1
+            vm.set(0x2A00 | 15, 3)
+            vm.run(0x611A)                                       # Savinkov comes in
+            said = []
+            for _ in range(40):
+                shown = eng.choice_list()[1]
+                texts = [t for _, t, _ in shown]
+                if not shown or any("Restart" in t for t in texts):
+                    break
+                self.assertTrue(vm.must_answer(), texts)         # he waits for an answer
+                want = [i for i, t in enumerate(texts) if t.startswith("Yes, indeed")] or \
+                    [i for i, t in enumerate(texts) if ("nothing more" in t) != tell] or [0]
+                said.append(texts[want[0]])
+                eng.choose(shown[want[0]][0], shown[want[0]][2])
+            self.assertIn("I learned nothing more, comrade major.", said)
+            if tell:
+                self.assertGreater(len(said), 15)
+                self.assertEqual(vm.field(1, 3, V.CHR_ROOM), 0)  # satisfied, he has gone
+                self.assertFalse(eng.choice_list()[1])
+            else:
+                self.assertTrue(any("Restart" in t for t in texts))
+
+    def test_numbered_conversations_run_on_through_the_records(self):
+        """@0x24c5: the count goes on into the character's next records."""
+        eng = self.engine(2, 1)
+        vm = eng.vm
+        for who, first, total in ((3, 8, 9), (14, 5, 6), (46, 1, 2)):
+            for n in range(1, total + 2):
+                before = bytes(vm.data)
+                self.assertEqual(vm.converse(who, n), n <= total, (who, n))
+                vm.data[:] = before
+                eng.messages.clear()
+
+    def test_chapkin_is_talked_to_once_injected(self):
+        """Chapter 2: knocked out, a click looks at Chapkin; the syringe wakes him, and a click
+        talks to him; dead, it looks at him again."""
+        from kgb import vm as V
+        eng = self.engine(2, 2)
+        vm = eng.vm
+        vm.data[vm.record(1, 15) + V.CHR_ROOM] = 2
+        vm.set(0x2A00 | 15, 1)
+        self.assertEqual(eng.default_verb((V.CHR, 15)), V.INSPECT)
+        at = vm.record(3, 33)
+        vm.data[at + V.ITEM_OWNER] = V.CARRIED
+        vm.data[at + 14] = 1                                     # the syringe is full
+        eng.held = 33
+        eng.messages.clear()
+        eng.do(V.USE_ON, V.CHR, 15)
+        self.assertTrue(any("eyelids flutter" in str(m) for m in eng.messages), eng.messages)
+        eng.held = None
+        self.assertEqual(vm.get(0x2A00 | 15), 3)
+        self.assertEqual(eng.default_verb((V.CHR, 15)), V.TALK)
+        vm.set(0x2A00 | 15, 2)
+        self.assertEqual(eng.default_verb((V.CHR, 15)), V.INSPECT)
+        eng = self.engine(3, 6)                                  # Kapiton, snoring, is also a 3
+        eng.vm.set(0x2A00 | 4, 3)
+        self.assertEqual(eng.default_verb((V.CHR, 4)), V.INSPECT)
+
     def test_the_bed_is_for_sleeping_when_tired(self):
         """Chapter 2: a click on the bed in your hotel room uses it when that puts you to sleep
         (the spy-hole found, Chapkin not come yet), and looks at it at any other time."""

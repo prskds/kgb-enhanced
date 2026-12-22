@@ -1350,6 +1350,9 @@ class Engine(Hooks):
             return V.TAKE                             # "Take the rubles." (recording of the original)
         if target == (V.LINK, HOTEL_BED) and not self.held and self._tired():
             return V.USE
+        if self.chapter == 2 and target == (V.CHR, CHAPKIN) and not self.held and \
+                self.vm.get(0x2A00 | CHAPKIN) == 3:
+            return V.TALK                             # injected: he is awake, and answers
         return self.vm.default_verb(target[0], target[1], self.held)
 
     def _tired(self):
