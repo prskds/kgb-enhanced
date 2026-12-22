@@ -1,0 +1,265 @@
+"""Enhanced graphics: the transitions made smooth.
+
+The original changes pictures in steps of its own pixels: squares in every 8x8 cell for a
+portrait, 16-pixel columns for a door, dots for someone coming in. Redrawn at a high resolution
+each of those steps meant making the whole sharp picture again, so few of them were seen. Here
+the pictures before and after are made once, at the size of the screen, and every frame only
+blends or slides between them. Classic graphics keep the original's steps (Display.effect,
+Display.zoom)."""
+
+import math
+
+import pygame
+
+SCREEN_W, SCREEN_H, VIEW_H = 320, 200, 149
+PORTRAIT_MS = 150                  # into a portrait, out of it, from one to another
+WIPE_MS, DIAG_MS = 300, 600        # through a door; moved with no door used
+DOOR_MS, FIGURE_MS = 170, 330      # the outline from the door; the figure
+GLIDE = 9                          # how far (game pixels) a figure comes from its door's side
+FEATHER = 40                       # the soft edge of a wipe, in game pixels
+OUTLINE = (214, 232, 232)
+FRAME_MS = 16
+KEY = (255, 0, 254)
+ROOMS = ("in", "out", "swap", "wipe", "diag")
+
+
+def ease(f):
+    """0..1 to 0..1, starting and stopping gently."""
+    f = max(0.0, min(1.0, f))
+    return f * f * (3 - 2 * f)
+
+
+class Smooth:
+    """What Display does with them; `soft` is set by the game's window (Engine's play)."""
+    soft = False
+    _fade = _blend = _outline = _beneath = None
+    _dim = 1.0
+
+    def _soft_on(self, eng, now):
+        note = getattr(eng, "port_notice", None)      # (a notice lies on the picture itself)
+        return bool(self.soft and now is not None and getattr(self, "hires_k", 0) >= 2 and
+                    eng.options.get("graphics") == "enhanced" and
+                    not (note and now < note[2]) and now >= eng.quit_prompt)
+
+    # ---- a portrait comes or goes: the whole picture fades into the next ----
+    def _start_fade(self):
+        self._fade = {"old": None, "start": None}
+
+    def keep_shown(self, window, k, ox, oy):
+        """Before the new picture goes on the window: what is on it, without the pointer."""
+        if not self._fade or self._fade["old"] is not None:
+            return
+        old = window.subsurface((ox, oy, SCREEN_W * k, SCREEN_H * k)).copy()
+        if self._beneath:
+            patch, (x, y) = self._beneath
+            old.blit(patch, (x - ox, y - oy))
+        self._fade["old"] = old
+
+    def _draw_fade(self, window, k, ox, oy):
+        fade, now = self._fade, getattr(self, "_clock_now", None)
+        if not fade:
+            return
+        if fade["old"] is None or now is None or fade["old"].get_size() != (SCREEN_W * k, SCREEN_H * k):
+            self._fade = None
+            return
+        # The first frame may take long (the new picture is made in it): time runs from the
+        # next one, so that nothing is skipped.
+        if fade["start"] is None:
+            fade["start"], t = "next", FRAME_MS
+        else:
+            if fade["start"] == "next":
+                fade["start"] = now - 2 * FRAME_MS
+            t = now - fade["start"]
+        if t >= PORTRAIT_MS:
+            self._fade = None
+            return
+        fade["old"].set_alpha(round(255 * (1 - ease(t / PORTRAIT_MS))))
+        window.blit(fade["old"], (ox, oy))
+
+    # ---- rooms and people ----
+    def _big_scene(self, eng, scene, sign):
+        """The view of a scene at the size of the screen, redrawn; `sign`: with the sign of the
+        place you hide in."""
+        k = self.hires_k
+        kept = self._underlays, self._shades, self._frame, self.__dict__.get("_row_layer")
+        self._underlays, self._shades, self._row_layer = [], [], None
+        frame = self._frame = self.rgb(eng, eng.screen_for(scene))
+        if self._rm_active:
+            self._under_scene(eng, scene)
+        if sign:
+            self.hiding_sign(frame, eng)
+        big = pygame.transform.scale(frame, (SCREEN_W * k, SCREEN_H * k))
+        if pygame.display.get_surface():
+            big = big.convert()
+        self.draw_remaster(big, frame, k, 0, 0)
+        self._underlays, self._shades, self._frame, self._row_layer = kept
+        return big.subsurface((0, 0, SCREEN_W * k, VIEW_H * k)).copy(), frame
+
+    def _soft_effect(self, eng, e, now):
+        """The frame of a wipe or of someone coming or going: the game's own picture for the
+        panel, the view left to _draw_rooms."""
+        k = self.hires_k
+        s = e.cache.get("soft")
+        if s is None or s["k"] != k:
+            if e.kind in ("in", "out"):
+                room, here = e.scene
+                first = eng.like(e.scene, {c: v for c, v in here.items() if c != e.who})
+                second = e.scene
+            else:
+                first, second = e.scene, e.to
+            people = e.kind in ("in", "out", "swap")
+            a, fa = self._big_scene(eng, first, people)
+            b, fb = self._big_scene(eng, second, people)
+            s = e.cache["soft"] = {"k": k, "a": a, "b": b, "fa": fa, "fb": fb, "fresh": True}
+            if e.kind in ("in", "out"):
+                self._cut_figure(s, a, b)
+                s["door"] = DOOR_MS if e.door and s["cut"] else 0
+                e.duration = FIGURE_MS + s["door"]
+            else:
+                e.duration = {"wipe": WIPE_MS, "diag": DIAG_MS, "swap": FIGURE_MS}[e.kind]
+            e.start = now
+        elif s["fresh"]:                              # making them took a while: from the start
+            s["fresh"], e.start = False, now - FRAME_MS
+        t = max(0, now - e.start)
+        self._blend = (e, s, t)
+        return (s["fa"] if (t < e.duration / 2) != (e.kind == "out") else s["fb"]).copy()
+
+    @staticmethod
+    def _cut_figure(s, a, b):
+        """The figure alone: what differs between the room with and without them."""
+        m = pygame.mask.from_threshold(b, (0, 0, 0, 0), (1, 1, 1, 255), a)
+        m.invert()
+        s["cut"] = None
+        rects = m.get_bounding_rects()
+        if rects:
+            box = rects[0].unionall(rects[1:])
+            cut = b.subsurface(box).convert_alpha()
+            only = pygame.mask.Mask(box.size)
+            only.draw(m, (-box.x, -box.y))
+            cut.blit(only.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0)), (0, 0),
+                     special_flags=pygame.BLEND_RGBA_MULT)
+            s["cut"], s["box"] = cut, box
+
+    def _draw_rooms(self, window, k, ox, oy, level=1.0):
+        """After the frame is on the window at k times, before the redraws: the view of the
+        transition playing."""
+        if not self._blend:
+            return
+        e, s, t = self._blend
+        view = window.subsurface((ox, oy, SCREEN_W * k, VIEW_H * k))
+        w, h = view.get_size()
+        if e.kind == "clock":                         # a hand sweeping round, as _clock_wipe
+            top = s["b"].copy()
+            cx, cy, r = 160 * k, 74 * k, 400 * k
+            at = 2 * math.pi * t
+            turns = [at + i * (2 * math.pi - at) / 48 for i in range(49)]
+            if t < 1:
+                pygame.draw.polygon(top, KEY, [(cx, cy)] + [(cx + r * math.sin(d), cy - r * math.cos(d))
+                                                            for d in turns])
+            top.set_colorkey(KEY)
+            view.blit(top, (0, 0))
+        elif e.kind == "wipe":
+            f = FEATHER * k
+            x = round(ease(t / e.duration) * (w + f))  # the front; behind it the soft edge
+            view.blit(s["a"], (0, 0))
+            solid, left = max(0, x - f), max(0, x - f)
+            right = min(w, x)
+            flip = e.side != 0
+            if solid:
+                r = (w - solid if flip else 0, 0, solid, h)
+                view.blit(s["b"], r[:2], r)
+            if right > left:
+                r = (w - right if flip else left, 0, right - left, h)
+                piece = s["b"].subsurface(r).convert_alpha()
+                ramp = self._ramp(f, h, flip)
+                piece.blit(ramp, (0, 0), (w - right - (w - x) if flip else left - (x - f), 0, right - left, h),
+                           special_flags=pygame.BLEND_RGBA_MULT)
+                view.blit(piece, r[:2])
+        elif e.kind in ("diag", "swap"):
+            view.blit(s["a"], (0, 0))
+            s["b"].set_alpha(round(255 * ease(t / e.duration)))
+            view.blit(s["b"], (0, 0))
+        else:
+            view.blit(s["a"], (0, 0))
+            if s["cut"]:
+                self._draw_figure(view, k, e, s, t if e.kind == "in" else e.duration - t)
+        if level < 1:
+            self._darken(view, level)
+
+    def _draw_figure(self, view, k, e, s, t):
+        """Someone at time t of coming in (going out runs it backwards): an outline goes from
+        the door to where they stand, and they come up in it, from the door's side."""
+        box, door = s["box"], s["door"]
+        there = ease((t - door * 0.6) / (e.duration - door * 0.6))
+        if door:
+            f = ease(t / (door * 1.5))
+            dx, dy = e.door[0] * k, e.door[1] * k
+            r = [dx + (v - dx) * f if i % 2 == 0 else dy + (v - dy) * f
+                 for i, v in enumerate((box.left, box.top, box.right, box.bottom))]
+            self._draw_outline(view, k, r, 0.75 * (1 - there))
+        if there > 0:
+            shift = 0
+            if door:
+                far = e.door[0] - box.centerx / k
+                shift = round(max(-GLIDE, min(GLIDE, far)) * k * (1 - there))
+            s["cut"].set_alpha(round(255 * there))
+            view.blit(s["cut"], (box.x + shift, box.y))
+
+    @staticmethod
+    def _draw_outline(surf, k, r, strength):
+        x1, y1, x2, y2 = (round(v) for v in r)
+        w, h, n = x2 - x1, y2 - y1, max(1, k // 3)
+        a = round(255 * strength)
+        if a <= 0 or w <= 2 * n or h <= 2 * n:
+            return
+        for x, y, ww, hh in ((x1, y1, w, n), (x1, y2 - n, w, n),
+                             (x1, y1 + n, n, h - 2 * n), (x2 - n, y1 + n, n, h - 2 * n)):
+            bar = pygame.Surface((ww, hh))
+            bar.fill(OUTLINE)
+            bar.set_alpha(a)
+            surf.blit(bar, (x, y))
+
+    def _ramp(self, f, h, flip):
+        """White, from solid to clear across `f` pixels (`flip`: from clear to solid)."""
+        key = (f, h, flip)
+        ramps = self.__dict__.setdefault("_ramps", {})
+        if key not in ramps:
+            line = pygame.Surface((f, 1), pygame.SRCALPHA)
+            for x in range(f):
+                v = (x + 0.5) / f
+                line.set_at((x, 0), (255, 255, 255, round(255 * ease(v if flip else 1 - v))))
+            ramps[key] = pygame.transform.scale(line, (f, h))
+        return ramps[key]
+
+    # ---- a journey, the chapter's opening: the screen darkens as a whole ----
+    def _level(self, level):
+        """The brightness a sequence's frame is to be made at: full when the window does it."""
+        if not self._softly:
+            return level
+        self._dim = max(0.0, min(1.0, level))
+        return 1.0
+
+    def _soft_clock(self, eng, e, f):
+        s = e.cache.get("soft_clock")
+        if s is None or s["k"] != self.hires_k:
+            s = e.cache["soft_clock"] = {"k": self.hires_k, "b": self._big_scene(eng, e.to, False)[0]}
+        self._blend = (Clock, s, f)
+
+    @staticmethod
+    def _darken(surf, level):
+        black = pygame.Surface(surf.get_size())
+        black.set_alpha(round(255 * (1 - max(0.0, level))))
+        surf.blit(black, (0, 0))
+
+    def _finish_soft(self, window, k, ox, oy):
+        """When all but the pointer is on the window."""
+        if self._outline:
+            self._draw_outline(window, k, [ox + v * k if i % 2 == 0 else oy + v * k
+                                           for i, v in enumerate(self._outline)], 0.85)
+        if self._dim < 1:
+            self._darken(window.subsurface((ox, oy, SCREEN_W * k, SCREEN_H * k)), self._dim)
+        self._draw_fade(window, k, ox, oy)
+
+
+class Clock:
+    kind = "clock"

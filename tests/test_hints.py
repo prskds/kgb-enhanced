@@ -47,6 +47,7 @@ def put(eng, room=None, carried=(), **cur):
     m = eng.vm
     if room is not None:
         m.data[m.cur + V.CUR_ROOM] = room
+        m.data[m.cur + V.TRAVEL_ROOM] = room         # moving sets both (@0x4ab1)
     for i in carried:
         m.data[m.record(3, i) + V.ITEM_OWNER] = V.CARRIED
     for off, value in cur.items():

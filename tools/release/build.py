@@ -1,5 +1,5 @@
-"""Build the Windows release: a KGB folder with KGB.exe, and two zips of it: the game, and the
-redrawn pictures' patches (remaster/), which unzip into the same KGB folder.
+"""Build the Windows release: a KGB folder with KGB.exe and the redrawn pictures' patches
+(remaster/), and one zip of it: a single download with everything but the player's game.
 
 usage:  python tools/release/build.py [--out DIR]      (needs: pip install pygame pyinstaller)
 
@@ -28,8 +28,8 @@ To play:
      folder, under any name.
   2. Start KGB.exe.
 
-The redrawn pictures (Enhanced graphics) are a separate download: unzip it into the same place,
-so that its remaster folder ends up in this folder.
+Enhanced graphics show the upscaled pictures; Classic is the game as it looked in 1992. Both are
+in this folder: there is nothing else to download.
 
 Recording (Ctrl+R) needs ffmpeg.exe in a folder named ffmpeg here.
 
@@ -59,18 +59,16 @@ def main():
     with open(os.path.join(game, "HOW TO PLAY.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(PLAYER_README.format(version=__version__))
     import zipfile
-    zips = {"windows": [], "redrawn-pictures": []}
-    for folder, _, files in os.walk(game):
-        for f in files:
+    files = []
+    for folder, _, names in os.walk(game):
+        for f in names:
             full = os.path.join(folder, f)
-            rel = os.path.relpath(full, a.out)
-            zips["redrawn-pictures" if rel.split(os.sep)[1] == "remaster" else "windows"].append((full, rel))
-    for kind, files in zips.items():
-        path = os.path.join(a.out, "KGB-python-%s-%s.zip" % (__version__, kind))
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-            for full, rel in sorted(files, key=lambda x: x[1]):
-                z.write(full, rel)
-        print("zipped %s: %d files, %.1f MB" % (path, len(files), os.path.getsize(path) / 1e6))
+            files.append((full, os.path.relpath(full, a.out)))
+    path = os.path.join(a.out, "KGB-python-%s-windows.zip" % __version__)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for full, rel in sorted(files, key=lambda x: x[1]):
+            z.write(full, rel)
+    print("zipped %s: %d files, %.1f MB" % (path, len(files), os.path.getsize(path) / 1e6))
 
 
 if __name__ == "__main__":

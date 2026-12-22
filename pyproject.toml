@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kgb-py"
-version = "0.1.1"
-description = "Python reimplementation of KGB (Cryo, 1992). Bring your own game files."
+version = "0.1.2"
+description = "A clean-room Python port with upscaled graphics, which supports a classic mode."
 requires-python = ">=3.8"
 license = {text = "MIT"}
 dependencies = ["pygame>=2.1"]

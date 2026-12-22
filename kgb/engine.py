@@ -11,9 +11,11 @@ things; with an item in hand Give / Use on / Put in); right click = the verb squ
 pointer's verb). Panel: settings (the script's menu: restart, save, load, options, quit), map,
 the middle slot = inventory screen (and back), hourglass. I or Tab = inventory screen.
 """
+import math
 import os
 import pickle
 import re
+import struct
 import time
 
 from . import vm as V
@@ -142,8 +144,11 @@ STREETS = 12                       # chapter 1: rooms 1-12 are Kursk Street and 
 MICROPHONE = 28                     # chapter 2's microphone, and the lines that break it (L5bb9)
 MIC_BROKEN = (2796, 2798)
 CAMERA, WAREHOUSE = 26, 28        # chapter 2: the camera, and the street outside the warehouse
+CAR, GARAGE = 53, 24              # the smugglers' car, where it is parked (chapter 2)
 WAREHOUSE_KEYPAD, WAREHOUSE_BUZZER = 134, 135
 CHAPKIN, CHAPKIN_AT_PARK = 15, 350  # chapter 2: Chapkin's first line at Ladoga Park
+HOTEL_BODY, CANAL = 4, 32          # chapter 2: the body from the hotel, the canal behind it
+BODY_IN_CANAL = "The body slips into the canal with a dull splash and sinks out of sight."
 CHAPKIN_SEEN = "A figure emerges, resembling Chapkin from his photographs at Department 7."
 GUARD, GUARD_GREETING = 10, 297     # chapter 2: the corridor guard, and Agabekov's line he borrows
 GUARD_EJECTS = "What are you doing in here, comrade? Out!"
@@ -175,6 +180,17 @@ _COMMAND = re.compile(r"\{cmd:([0-9a-f]{4})\}")
 
 
 YOU = -1          # Message.speaker for the player's own lines
+
+
+class Scene(tuple):
+    """(room, {character: picture}) as seen at one moment, and how dark the room was then (`dark`,
+    see Engine.darkness): the script may switch the light on further down, before its lines are
+    read (chapter 2: Viktor's friend comes into the dark room and is knocked out in it)."""
+
+    def __new__(cls, room, here, dark):
+        s = tuple.__new__(cls, (room, here))
+        s.dark = dark
+        return s
 
 
 class Message(str):
@@ -414,12 +430,15 @@ class Engine(Hooks):
         self.screen = self.screen_for(self.live_scene())
 
     def live_scene(self):
-        return self.room.number, dict(self._present())
+        return self._scene(self.room.number, dict(self._present()))
+
+    def _scene(self, room, here):
+        return Scene(room, here, self.darkness(room))
 
     def screen_for(self, scene, dark=None):
         """The 8-bit frame of a room with these characters (room and panel, no overlays)."""
         room, here = scene
-        dark = self.darkness(room) if dark is None else dark
+        dark = self.scene_dark(scene) if dark is None else dark
         key = (room, tuple(sorted(here.items())), dark)
         if key not in self._screens:
             if len(self._screens) > 32:
@@ -437,7 +456,9 @@ class Engine(Hooks):
         zones = self.pack.room(room).zones
         hide = {z.character[1] for z in zones if z.character}
         show = set()
-        for c, spr in here.items():                   # a sprite this room lacks: the first zone (@0x47e0)
+        for c, spr in here.items():
+            if not spr:                               # no picture: not drawn (@0x45c7: the garage door,
+                continue                              # chapter 2, is closed while its "character" has none)
             mine = [z.character[1] for z in zones if z.character and z.character[0] == c]
             show.add(spr if spr in mine or not mine else mine[0])
         return hide, show
@@ -455,6 +476,15 @@ class Engine(Hooks):
             return 0
         return 3 - (self.vm.cur_byte(MATCH_BURNING) & 1)
 
+    def like(self, scene, here):
+        """The same room in the same light with these characters."""
+        return Scene(scene[0], here, self.scene_dark(scene))
+
+    def scene_dark(self, scene):
+        """How dark the room of a scene is drawn: as it was then, else as it is now."""
+        dark = getattr(scene, "dark", None)
+        return self.darkness(scene[0]) if dark is None else dark
+
     def match_light(self):
         """The port's own: while a match burns in a dark room, the room as it is lit (8-bit,
         view rows), for the display to show around the flame. None otherwise (lit room, no
@@ -462,7 +492,7 @@ class Engine(Hooks):
         if self.mode or self.rewind is not None:
             return None
         scene = self.view_scene()
-        if scene[0] != self.room.number or self.darkness(scene[0]) != 2:
+        if scene[0] != self.room.number or self.scene_dark(scene) != 2:
             return None
         return self.screen_for(scene, 0)
 
@@ -484,26 +514,28 @@ class Engine(Hooks):
         effects: someone appeared, someone left (also: left with the player), another room."""
         room = self.vm.room
         here = dict(self.vm.characters_in(room)) if 1 <= room <= self.pack.room_count else {}
-        seen, self._seen = self._seen, (room, here)
+        now_in = lambda r, who: self._scene(r, dict(who))   # (with the light as it is now)
+        seen, self._seen = self._seen, now_in(room, here)
         was = getattr(self, "_rooms", {})            # where everyone was: the door they came by
         self._rooms = {c: self.vm.field(1, c, V.CHR_ROOM) for c in range(1, self.vm.count(1))}
         if seen is None or not 1 <= room <= self.pack.room_count:
             return self._seen
         old, before = seen
+        then_in = lambda who: Scene(old, dict(who), self.scene_dark(seen))
         if old == room:
             now = dict(before)
             for c in [c for c in before if c not in here]:
-                self._effects.append(Effect("out", (room, dict(now)), c, self._door(room, c, now[c])))
+                self._effects.append(Effect("out", now_in(room, now), c, self._door(room, c, now[c])))
                 del now[c]
             for c in [c for c in here if c not in before]:
                 now[c] = here[c]
-                self._effects.append(Effect("in", (room, dict(now)), c,
+                self._effects.append(Effect("in", now_in(room, now), c,
                                             self._door(room, c, here[c], was.get(c, 0))))
             for c in [c for c in here if c in now and here[c] != now[c]]:
                 # Someone moves to another spot before your eyes (Golitsin's sister sits down,
                 # @0x54a8): the old picture dissolves into the new one, as someone arriving
                 # does. A turn of the head in place (the boat's crew between lines) is instant.
-                a, b = (room, dict(now)), (room, {**now, c: here[c]})
+                a, b = now_in(room, now), now_in(room, {**now, c: here[c]})
                 if self._moved(a, b, c):
                     self._effects.append(Effect("swap", a, c, to=b))
                 now[c] = here[c]
@@ -511,18 +543,18 @@ class Engine(Hooks):
             still = self.vm.characters_in(old)
             now = dict(before)
             for c in [c for c in before if c not in still]:       # gone, e.g. with the player
-                self._effects.append(Effect("out", (old, dict(now)), c, self._door(old, c, now[c])))
+                self._effects.append(Effect("out", then_in(now), c, self._door(old, c, now[c])))
                 del now[c]
             if self.vm.field(2, old, 1) != self.vm.field(2, room, 1):      # another place
                 pic = TRAVEL_PICTURES[self.vm.cur_byte(0x3E) & 3]
-                self._effects.append(Effect("travel", (old, now), to=(room, dict(here)), picture=pic))
+                self._effects.append(Effect("travel", then_in(now), to=now_in(room, here), picture=pic))
             else:
                 door = self._door_zone(old, self._action_link)
                 if door is None:            # moved by the script, no door used (Vovlov's escort):
-                    self._effects.append(Effect("diag", (old, now), to=(room, dict(here))))
+                    self._effects.append(Effect("diag", then_in(now), to=now_in(room, here)))
                 else:                       # the slow diagonal sweep of the original, else the wipe
                     side = 0 if (door.x1 + door.x2) // 2 < SCREEN_W // 2 else 1
-                    self._effects.append(Effect("wipe", (old, now), to=(room, dict(here)), side=side))
+                    self._effects.append(Effect("wipe", then_in(now), to=now_in(room, here), side=side))
         return self._seen
 
     def _figure_box(self, scene, c):
@@ -530,7 +562,7 @@ class Engine(Hooks):
         room, here = scene
         rest = dict(here)
         rest.pop(c, None)
-        a, b = self.screen_for(scene), self.screen_for((room, rest))
+        a, b = self.screen_for(scene), self.screen_for(Scene(room, rest, self.scene_dark(scene)))
         pts = [i for i in range(SCREEN_W * VIEW_H) if a[i] != b[i]]
         if not pts:
             return None
@@ -754,11 +786,11 @@ class Engine(Hooks):
         lines, self._new_lines = self._new_lines, []
         for m in lines:
             scene = m.scene or self.live_scene()
-            self.journal.line(scene, self.darkness(scene[0]), clock, m, m.speaker)
+            self.journal.line(scene, self.scene_dark(scene), clock, m, m.speaker)
         if self.vm.choices() or self.vm.cur_byte(V.NEXT_CHAPTER) != self.chapter or self.finished:
             return
         scene = self.live_scene()
-        self.journal.turn(scene, self.darkness(scene[0]), clock, self._state, self._backtrack,
+        self.journal.turn(scene, self.scene_dark(scene), clock, self._state, self._backtrack,
                           changed or bool(lines))
 
     def rewind_moment(self):
@@ -951,6 +983,8 @@ class Engine(Hooks):
         self.carry = dict(state.get("carry_engine", {}))
         self.load_chapter(state["chapter"])
         self.vm.data[:] = state["data"]
+        self._park_car()
+        self._undress_body()
         self.vm.carrying = state.get("carrying", 0)
         self.vm.carry = dict(state.get("carry", {}))
         self.messages, self._effects, self.tail_effects = [], [], []
@@ -973,6 +1007,29 @@ class Engine(Hooks):
         # The loaded room rolls down over the old screen (@0x1f61, driver entry 0xd4).
         self.tail_effects = [Effect("unroll", self._seen, to=self._seen)]
         return True
+
+    def _park_car(self):
+        """Saves made before the port gave a character his picture when the script puts him in a
+        room (vm.set): the smugglers' car in the garage (chapter 2, L37cf) was kept without."""
+        if self.chapter == 2 and self.vm.count(1) > CAR and self.vm.field(1, CAR, V.CHR_ROOM) == GARAGE \
+                and not self.vm.field(1, CAR, V.CHR_SPRITE, True):
+            mine = [a & 0x3FF for a in self._zone_actions(GARAGE) if a >> 10 == CAR and a >> 8 != 0xFF]
+            if mine:
+                struct.pack_into("<H", self.vm.data, self.vm.record(1, CAR) + V.CHR_SPRITE, mine[0])
+
+    def _undress_body(self):
+        """Saves made before the port ran the script's Take for things taken off a body: the one
+        in the hotel (chapter 2) still wore the hat and the raincoat taken from him. His pictures
+        go in fours: dressed, without the hat, without the coat, without both (L8694)."""
+        body, hat, coat = 4, 13, 14
+        if self.chapter != 2 or self.vm.count(1) <= body or self.vm.count(3) <= coat:
+            return
+        at = self.vm.record(1, body) + V.CHR_SPRITE
+        value, = struct.unpack_from("<H", self.vm.data, at)
+        first = next((f for f in (924, 930, 640) if f <= value & 0x3FF < f + 4), None)
+        if first is not None:
+            gone = [self.vm.field(3, i, V.ITEM_OWNER) != body for i in (hat, coat)]
+            struct.pack_into("<H", self.vm.data, at, value & 0xFC00 | first + gone[0] + 2 * gone[1])
 
     def _next_chapter(self):
         """Leave the chapter when the script set next_chapter (main loop @0x002b), once the
@@ -1029,6 +1086,14 @@ class Engine(Hooks):
         contact is Chapkin (event16, his first line there): a line of narration first."""
         if self.chapter == 2 and phrase == CHAPKIN_AT_PARK and self.name(V.CHR, CHAPKIN) == "Chapkin":
             self._piece(CHAPKIN_SEEN, False, 0)
+
+    def _body_sinks(self, body, kind, n):
+        """The port's own (chapter 2): the script takes the body away without a word when it goes
+        into the canal (L8842); a line of narration says so."""
+        if self.chapter == 2 and (body, kind, n) == (HOTEL_BODY, V.LINK, CANAL) and \
+                not self.vm.carrying and not self.vm.field(1, body, V.CHR_ROOM) and \
+                self.name(V.LINK, CANAL) == "the canal":
+            self._message(BODY_IN_CANAL)
 
     def _guard_line(self, phrase):
         """The port's own (chapter 2): when the corridor guard finds you touching things in an
@@ -1102,6 +1167,15 @@ class Engine(Hooks):
 
     def _message(self, text):
         self._piece(text, False, 0)
+
+    def moved(self, who, old, room):
+        """Someone comes into or leaves your room: seen at once, as in the original, not only
+        what is left when the next line comes up. Obukov crosses the back storeroom to the
+        office (chapter 2, L4135) in one go: in by one door, out by the other."""
+        if self._seen is None or self.vm.room not in (old, room):
+            return
+        self.__dict__.setdefault("_rooms", {})[who] = old        # the door he comes by
+        self._observe()
 
     def travel(self, room):
         self._travel.append(room)
@@ -1189,7 +1263,7 @@ class Engine(Hooks):
 
     def _standing(self, z, here):
         c, spr = z.character
-        if c not in here:
+        if not here.get(c):                           # not here, or no picture now (@0x0672)
             return False
         if here[c] == spr:
             return True
@@ -1294,7 +1368,9 @@ class Engine(Hooks):
         self.menu = None
         self._action_link = n if kind == V.LINK else None
         if self.vm.carrying:
+            body = self.vm.carrying
             self.vm.drag(kind, n, verb if V.BODY_INTO <= verb <= V.LEAVE_BODY else None)   # every click drags the body (or leaves it)
+            self._body_sinks(body, kind, n)
             self._settle()
             return
         if verb == V.MOVE and kind == V.CHR and self.vm.can_carry(n):
@@ -1565,13 +1641,22 @@ class Engine(Hooks):
         """What the list holds: the saves, newest first (a new one is its own button)."""
         return self._recent_slots()
 
+    def saves_shown(self):
+        """How many saves fit: more when the list is drawn smaller than the picture."""
+        return max(SAVES_SHOWN, int((SCREEN_H / self.menu_ratio - SAVES_Y) // (SAVES_ROW_H + SAVES_GAP)))
+
+    def saves_height(self):
+        """The list's height in its own pixels, title bar and all: the screen's with 4 rows."""
+        return SCREEN_H + (self.saves_shown() - SAVES_SHOWN) * (SAVES_ROW_H + SAVES_GAP)
+
     def saves_rows(self):
         """[(slot or None for a new save, (x, y, w, h))] of the rows on screen."""
         entries = self.saves_entries()
-        top = max(0, min(self.saves_view["scroll"], len(entries) - SAVES_SHOWN))
+        shown = self.saves_shown()
+        top = max(0, min(self.saves_view["scroll"], len(entries) - shown))
         self.saves_view["scroll"] = top
         out = []
-        for k, slot in enumerate(entries[top:top + SAVES_SHOWN]):
+        for k, slot in enumerate(entries[top:top + shown]):
             out.append((slot, (SAVES_X, SAVES_Y + k * (SAVES_ROW_H + SAVES_GAP), SAVES_W, SAVES_ROW_H)))
         return out
 
@@ -1580,9 +1665,10 @@ class Engine(Hooks):
         n = len(self.saves_entries())
         top = self.saves_view["scroll"]
         ax = SAVES_X + SAVES_W + 3
-        bottom = SAVES_Y + SAVES_SHOWN * (SAVES_ROW_H + SAVES_GAP) - SAVES_GAP
+        shown = self.saves_shown()
+        bottom = SAVES_Y + shown * (SAVES_ROW_H + SAVES_GAP) - SAVES_GAP
         return ((ax, SAVES_Y, 14, 14) if top > 0 else None,
-                (ax, bottom - 14, 14, 14) if top + SAVES_SHOWN < n else None)
+                (ax, bottom - 14, 14, 14) if top + shown < n else None)
 
     def saves_buttons(self, slot, rect):
         """A row's small buttons [(name, label, (x, y, w, h))]: Delete; once clicked, the
@@ -2081,7 +2167,7 @@ class Engine(Hooks):
         cx = max(20, min(300, ((z.x1 + z.x2) // 2) & ~1 if z else 160))
         x = cx - 20 if cx < 160 else cx - 60
         y = max(0, min(0x6E, z.y1 if z else 40))
-        return self.screen_for((room, {})), (x, y, 80, 38)
+        return self.screen_for((room, {}), self.scene_dark(self.view_scene())), (x, y, 80, 38)
 
     def small_width(self, text):
         """Width of a text in the small font POLS (glyph widths + 1 pixel between letters)."""
@@ -2220,6 +2306,29 @@ class Engine(Hooks):
         s = self.verb_text(self.default_verb(t), *t).split()
         return s[0].rstrip(".").upper() if s else ""
 
+    menu_ratio = 1       # the menus' and replies' size against the picture's (Display.compose sets it)
+
+    def menu_centre(self):
+        """The middle of the menu or reply panel being shown, title bar and all; None if none."""
+        box = self.choice_box()
+        if not box:
+            return None
+        x, y, w, h, header = box[:5]
+        return x + w / 2, y + (h - (MENU_HEADER_H if header else 0)) / 2
+
+    def menu_point(self, mx, my):
+        """Where the mouse is in the layout of a menu, replies or list of saves drawn smaller than the picture (about its
+        middle); elsewhere the same point."""
+        if self.saves_view and self.menu_ratio != 1:  # the list, about the screen's middle
+            return (math.floor(SCREEN_W / 2 + (mx + 0.5 - SCREEN_W / 2) / self.menu_ratio),
+                    math.floor(self.saves_height() / 2 + (my + 0.5 - SCREEN_H / 2) / self.menu_ratio))
+        centre = self.menu_centre() if self.menu_ratio != 1 else None
+        if not centre:
+            return mx, my
+        cx, cy = centre
+        return (math.floor(cx + (mx + 0.5 - cx) / self.menu_ratio),
+                math.floor(cy + (my + 0.5 - cy) / self.menu_ratio))
+
     def choice_at(self, mx, my):
         box = self.choice_box()
         if box:
@@ -2263,7 +2372,7 @@ class Engine(Hooks):
         if self.stop_waiting():
             return True
         if self.saves_view:
-            return self.saves_click(x, y)
+            return self.saves_click(*self.menu_point(x, y))
         if self.rewind is not None and not self.menu:
             return self.rewind_click(x, y)
         if self.square:
@@ -2274,6 +2383,7 @@ class Engine(Hooks):
             return True
         if self.found_box():
             return self.found_click(x, y)
+        x, y = self.menu_point(x, y)
         back = self.choice_back()
         if back:
             r = back[0]
@@ -2398,6 +2508,8 @@ class Engine(Hooks):
             if sx + x1 <= x <= sx + x2 and sy + y1 <= y <= sy + y2:
                 self.verb_mode = None if verb == SMART else verb
                 self.held = None
+                if verb == SMART and self.vm.carrying:   # the port's own: done with the body, it
+                    self.do(V.LEAVE_BODY, V.ROOM, self.room.number)   # stays where it is
                 return True
         return True
 
@@ -2831,7 +2943,9 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         k, ox, oy = view
         # Enhanced, k >= 2: some text and the pointer are drawn after scaling (Display.draw_hires)
         display.hires_k = k if eng.options["graphics"] == "enhanced" and not screenshot else 0
+        display.soft = not screenshot
         img = display.compose(eng, mouse, now)
+        display.keep_shown(window, k, ox, oy)
         frame = img                                   # as composed (the redraws compare with it)
         level = 1.0
         if fade[0] and now is not None:
@@ -2845,6 +2959,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                 img = _dim(img, level)
         def after(w):
             if display.hires_k >= 2:
+                display._draw_rooms(w, k, ox, oy, level)   # a transition playing
                 display.draw_remaster(w, frame, k, ox, oy, level)   # the redrawn pictures
                 display.draw_hires(w, k, ox, oy, level)
         present_image(window, img, after)

@@ -21,6 +21,10 @@ def _french(text):
     return re.sub(r"(\w)' ", r"\1'", t)   # the game drops the space after an elision apostrophe
 
 
+class _End(DecodeError):
+    """The file ended inside a phrase."""
+
+
 class _Bits:
     def __init__(self, data, pos):
         self.d, self.p, self.buf = data, pos, 1
@@ -32,7 +36,7 @@ class _Bits:
             try:
                 nb = self.d[self.p]
             except IndexError:
-                raise DecodeError("phrase ran past end of file")
+                raise _End("phrase ran past end of file")
             self.p += 1
             self.buf = 0x80 | (nb >> 1)
             b = nb & 1
@@ -143,6 +147,19 @@ class PhraseBook:
             out.append(w[:1].upper() + w[1:] if cap else w)
             return "after"
 
+        # The last line of some files lacks its final byte (Conspiracy, chapter 2: the sleeper's
+        # last "Zzz"; chapter 3, every edition): it ends where the file does.
+        try:
+            self._phrase(B, out, word, one, zero)
+        except _End:
+            pass
+        text = "".join(out)
+        if self.lang == "F":
+            text = _french(text)
+        return (text, cmds) if with_commands else text
+
+    def _phrase(self, B, out, word, one, zero):
+        """The words and punctuation of one phrase, added to `out` as they are read."""
         if B.bit():
             st = ("w", one, False)
         elif B.bit() == 0:
@@ -174,10 +191,6 @@ class PhraseBook:
                     st = ("w", zero, True)
                 else:
                     st = ("p",)
-        text = "".join(out)
-        if self.lang == "F":
-            text = _french(text)
-        return (text, cmds) if with_commands else text
 
     def all(self):
         for i in range(len(self)):

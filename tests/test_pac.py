@@ -1159,7 +1159,7 @@ class Conversations(unittest.TestCase):
 
     def test_a_loaded_game_rolls_down_over_the_load_screen(self):
         """The blind comes down over the list of saves as it was shown, its text drawn at
-        screen size (Enhanced) kept on the part not yet covered, the panel there at once;
+        screen size (Enhanced) kept on the part not yet covered, the panel coming down with it;
         it rolled down over an older frame (the settings menu) whose text was gone."""
         import kgb.engine as E
         import pygame
@@ -1189,11 +1189,277 @@ class Conversations(unittest.TestCase):
         old_pic = eff.cache["old"]
         self.assertTrue(all(old_pic.get_at((x, y)) == shown.get_at((x, y))
                             for x in range(0, 320, 7) for y in range(0, 149, 7)))
-        d.compose(eng, (5, 5), eff.start + eff.duration // 3)
+        d.compose(eng, (5, 5), eff.start + eff.duration // 6)
         self.assertTrue(any(op[1] in names for op in d._ops))    # the lower saves' text
         out = d.compose(eng, (5, 5), eff.start + eff.duration // 3)
-        new = d.rgb(eng, eng.screen_for(eff.to))
-        self.assertEqual(out.get_at((100, 180)), new.get_at((100, 180)))   # the panel
+        def rows(pic, a, b):
+            return pygame.image.tostring(pic.subsurface((0, a, 320, b - a)), "RGB")
+        self.assertEqual(rows(out, 149, 200), rows(shown, 149, 200))   # the list still, no panel
+        self.assertEqual(len(d._fx_rows), 200)
+        last = d.compose(eng, (5, 5), eff.start + eff.duration - 1)
+        self.assertEqual(rows(last, 0, 190), rows(eff.cache["new"], 0, 190))
+        after = d.compose(eng, (5, 5), eff.start + eff.duration + 50)
+        self.assertIsNone(eng.playing(eff.start + eff.duration + 50))
+        self.assertEqual(rows(after, 149, 160), rows(eff.cache["new"], 149, 160))   # no jump: the line
+        self.assertEqual(rows(after, 177, 200), rows(eff.cache["new"], 177, 200))   # and the panel
+        # Not from the list (a chapter's own backtrack): the panel stays, as in the original.
+        again = E.Effect("unroll", eff.to, to=eff.to)
+        eng.tail_effects = [again]
+        d.compose(eng, (5, 5), 9000)
+        out = d.compose(eng, (5, 5), 9100)
+        self.assertEqual(len(d._fx_rows), 149)
+        self.assertEqual(rows(out, 177, 200), rows(after, 177, 200))
+
+    def test_the_garage_door_is_closed_until_it_opens(self):
+        """Chapter 2: the open door is the picture of "character" 57 (58 from the street), who
+        has none (0) until the script opens it; the port drew his first one, so it stood open.
+        The car the script puts in the garage gets its picture as it arrives (@0x479c)."""
+        eng = self.engine(2, 24)
+        eng.vm.enter_room(24)
+        self.assertEqual(eng._present(), {57: 0})
+        self.assertNotIn(516, eng.scene_sprites(eng.live_scene())[1])
+        eng.vm.set(0x3E39, 516)                                  # chr[57].sprite
+        self.assertIn(516, eng.scene_sprites(eng.live_scene())[1])
+        eng.vm.set(0x3E39, 0)
+        eng.vm.set(0x3435, 24)                                   # chr[53].room
+        self.assertEqual(eng.scene_sprites(eng.live_scene())[1], {799})
+        eng.vm.enter_room(27)
+        eng.goto(27)
+        self.assertFalse(eng.scene_sprites(eng.live_scene())[1] & {289, 386})
+
+    def test_playing_the_recorder_leaves_you_where_you_are(self):
+        """Chapter 2, L7f33: recording n is kept in room[n], so the script borrows cur_room
+        while it plays; the port took it for a move (recording 1: your hotel room)."""
+        eng = self.engine(2, 13)
+        vm = eng.vm
+        vm.enter_room(13)
+        eng._seen = eng.live_scene()
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        struct.pack_into("<H", vm.data, vm.record(2, 1) + 12, 4747)
+        vm._set_cur_byte(0x2A, 27)
+        vm._set_cur_byte(0x64, 1)
+        vm._set_cur_byte(0x65, 2)
+        vm.run(0x7F33)
+        self.assertTrue(eng.messages)
+        self.assertEqual({m.scene[0] for m in eng.messages}, {13})
+        self.assertFalse([e for m in eng.messages for e in m.effects])
+        self.assertEqual((vm.room, vm.cur_byte(0x29)), (13, 13))
+
+    def test_someone_crossing_your_room_is_seen(self):
+        """Chapter 2: hidden in the back storeroom you see Obukov cross it, to the office and
+        back; the script moves him in and out in one go (L4135, L4219), with no line between."""
+        eng = self.engine(2, 23)
+        vm = eng.vm
+        vm.enter_room(23)
+        vm._set_cur_byte(0x40, 114)                              # behind the packing cases
+        for start, other in ((0x4135, 22), (0x4219, 25)):
+            vm.data[vm.record(1, 1) + 4] = other
+            eng._observe()
+            eng._effects.clear()
+            eng.messages.clear()
+            eng.tail_effects.clear()
+            vm.run(start)
+            seen = eng.messages[0].effects
+            self.assertEqual([(e.kind, e.who) for e in seen], [("in", 1), ("out", 1)])
+            self.assertNotEqual(seen[0].door, seen[1].door)      # in by one door, out by the other
+            self.assertEqual(seen[0].scene[1][1], 797)           # his picture, walking
+
+    def test_dialogue_letters_step_down_at_big_resolutions(self):
+        """Enhanced: speech and narration take fewer screen pixels per letter pixel than the
+        picture from 5x up, stay inside their dark box, and Classic is left as it was."""
+        import pygame
+        from kgb.display import Display, letter_px
+        from kgb.engine import Message
+        pygame.init()
+        pygame.display.set_mode((320, 200))
+        self.assertEqual([letter_px(k) for k in range(1, 11)], [1, 2, 3, 4, 4, 5, 5, 6, 6, 7])
+        eng = self.engine(2, 14)
+        eng.vm.enter_room(14)
+        eng.vm.data[eng.vm.record(1, 1) + 4] = 14                # Obukov, in the lobby
+        eng.tail_effects.clear()
+        d = Display(eng.game, animate=False)
+        eng.display = d
+        text = "The crack will arrive, and the video tapes will leave with Viktor in the afternoon."
+        for who in (0, 1):
+            for k in (0, 4, 5, 6, 7, 10):
+                eng.options["graphics"] = "enhanced" if k else "classic"
+                d.hires_k = k
+                line = Message(text, who)
+                line.scene = eng.live_scene()
+                eng.messages[:] = [line]
+                boxes = []
+                shade = Display._shade.__get__(d)
+                d._shade = lambda surf, rect: (boxes.append(rect), shade(surf, rect))
+                d.compose(eng, None, None)
+                ops = [op for op in d._ops if op[5] == "edge"]
+                if not k:
+                    self.assertEqual(ops, [])                    # drawn in the picture itself
+                    continue
+                self.assertEqual(" ".join(op[1] for op in ops), text)
+                x, y, w, h = boxes[-1]
+                for font, words, tx, ty, _, _ in ops:
+                    self.assertEqual(getattr(font, "px", k), letter_px(k))
+                    self.assertTrue(x <= tx and tx + font.width(words) <= x + w, (who, k, words))
+                    self.assertTrue(y <= ty and ty + font.h <= y + h, (who, k, words))
+                window = pygame.Surface((320 * k, 200 * k))
+                d.draw_hires(window, k, 0, 0)                    # and it draws
+
+    def test_a_body_loses_the_clothes_you_take(self):
+        """Chapter 2: the script's Take undresses the body in the hotel (L8694), one picture for
+        each of hat and raincoat gone; a save made before that is put right when loaded."""
+        from kgb import vm as V
+        eng = self.engine(2, 1)
+        vm = eng.vm
+        vm.enter_room(1)
+        vm.move(4, 1)
+        look = lambda: vm.field(1, 4, V.CHR_SPRITE, True) & 0x3FF
+        eng.do(V.INSPECT, V.CHR, 4)
+        self.assertEqual(look(), 924)
+        for item, picture in ((14, 926), (13, 927)):
+            eng._take_found(item, (10, 10, 20, 20))
+            self.assertEqual(vm.field(3, item, V.ITEM_OWNER), V.CARRIED)
+            self.assertEqual(look(), picture)
+        at = vm.record(1, 4) + V.CHR_SPRITE
+        vm.data[at:at + 2] = (924).to_bytes(2, "little")
+        eng._undress_body()
+        self.assertEqual(look(), 927)
+
+    def test_the_light_goes_on_when_it_does(self):
+        """Chapter 2: Viktor's friend comes into the dark room; the light goes on only after he
+        is knocked out (choice148), though the script has run to its end by the first line."""
+        from kgb import vm as V
+        eng = self.engine(2, 1)
+        vm = eng.vm
+        vm.enter_room(1)
+        vm.data[vm.record(2, 1)] |= 0x20                         # the light is off
+        vm._set_cur_byte(0x3B, 24)                               # in his hat and raincoat
+        eng._observe()
+        eng._effects.clear()
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        vm.run(0x4C45)
+        eng._settle()
+        lines = list(eng.messages)
+        friend = next(i for i, m in enumerate(lines) if str(m).startswith("Completely taken in"))
+        thanks = next(i for i, m in enumerate(lines) if str(m).startswith("I'm impressed"))
+        self.assertTrue(all(eng.scene_dark(m.scene) == 3 for m in lines[:thanks]))
+        self.assertEqual(eng.scene_dark(lines[friend].effects[0].scene), 3)
+        self.assertEqual(eng.scene_dark(lines[thanks].scene), 0)
+        self.assertNotEqual(eng.screen_for(lines[friend].scene), eng.screen_for(lines[friend].scene, 0))
+
+    def test_every_varying_line_can_be_read(self):
+        """The last one of some files lacks its final byte: the sleeper in the hotel (chapter 2,
+        event128) crashed the game one time in four."""
+        for game, chapters in ((GAME, (1, 2, 3)), (DSK, (1, 2, 3, 4)), (CSP, (1, 2, 3, 4))):
+            if not game:
+                continue
+            for ch in chapters:
+                from kgb.engine import Engine
+                eng = Engine(game, ch)
+                for lines in eng.vm.message_lists().values():
+                    for at in lines:
+                        self.assertTrue(eng.text.at(at).strip(), (ch, hex(at)))
+
+    def test_the_canal_takes_the_body_with_a_line(self):
+        """The port's own (chapter 2): the script says nothing when the body goes in the canal."""
+        from kgb import vm as V
+        eng = self.engine(2, 10)
+        vm = eng.vm
+        vm.enter_room(10)
+        vm.move(4, 10)
+        eng._observe()
+        eng._effects.clear()
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        vm.carrying = 4
+        eng.do(V.BODY_INTO, V.LINK, 31)                          # along the path: not in the water
+        self.assertFalse(any("splash" in m for m in eng.messages))
+        eng.messages.clear()
+        vm.carrying = 4
+        eng.do(vm.drag_verb(V.LINK, 32), V.LINK, 32)
+        self.assertEqual([str(m) for m in eng.messages], ["The body slips into the canal with a dull "
+                                                          "splash and sinks out of sight."])
+        self.assertEqual(eng.messages[0].speaker, 0)
+        self.assertEqual([e.kind for e in eng.messages[0].effects], ["out"])   # it goes, then the line
+        self.assertEqual(vm.field(1, 4, V.CHR_ROOM), 0)
+
+    def test_the_smart_pointer_puts_a_body_down(self):
+        """The port's own: carrying a body, the square's smart pointer lets go of it there."""
+        from kgb import vm as V
+        from kgb.engine import SQUARE_BUTTONS, SMART
+        eng = self.engine(2, 1)
+        vm = eng.vm
+        vm.enter_room(1)
+        vm.move(4, 1)
+        eng.do(V.MOVE, V.CHR, 4)
+        self.assertEqual(vm.carrying, 4)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        for k, carrying in ((0, 4), (SMART, 0)):
+            eng.square = (0, 0)
+            x1, x2, y1, y2 = SQUARE_BUTTONS[k]
+            eng.square_click((x1 + x2) // 2, (y1 + y2) // 2)
+            self.assertEqual(vm.carrying, carrying)
+        self.assertEqual(vm.field(1, 4, V.CHR_ROOM), 1)
+        self.assertIsNone(eng.verb_mode)
+
+    def test_smooth_transitions(self):
+        """Enhanced: each transition starts on the old picture, ends on the new one, and changes
+        a little in between at every frame; Classic keeps the original's steps."""
+        import pygame
+        from kgb.display import Display
+        from kgb.engine import Effect
+        pygame.init()
+        k = 3
+        win = pygame.display.set_mode((320 * k, 200 * k))
+        eng = self.engine(2, 23)
+        eng.vm.enter_room(23)
+        eng.vm.data[eng.vm.record(1, 1) + 4] = 23                # Obukov, in the storeroom
+        eng._observe()
+        eng.options["graphics"] = "enhanced"
+        d = Display(eng.game, animate=False)
+        eng.display, d.hires_k, d.soft = d, k, True
+        d.compose(eng, None, None)
+
+        def show(t):
+            f = d.compose(eng, None, t)
+            d.keep_shown(win, k, 0, 0)
+            win.blit(pygame.transform.scale(f, win.get_size()), (0, 0))
+            d._draw_rooms(win, k, 0, 0)
+            d.draw_remaster(win, f, k, 0, 0)
+            d.draw_hires(win, k, 0, 0)
+            return pygame.transform.smoothscale(win.subsurface((0, 0, 320 * k, 149 * k)), (32, 15))
+
+        def far(a, b):
+            return sum(abs(x - y) for x, y in zip(pygame.image.tostring(a, "RGB"), pygame.image.tostring(b, "RGB")))
+
+        with_him = (23, {1: 797})
+        for kind, a, b in (("in", (23, {}), with_him), ("out", with_him, (23, {})),
+                           ("wipe", with_him, (22, {})), ("diag", (22, {}), with_him)):
+            eng.messages.clear()
+            stills = []
+            for scene in (a, b):
+                eng.tail_effects.clear()
+                d._underlays, d._shades = [], []
+                stills.append(pygame.transform.smoothscale(d._big_scene(eng, scene, False)[0], (32, 15)))
+            e = Effect(kind, with_him if kind in ("in", "out") else a, 1, to=None if kind in ("in", "out") else b)
+            eng.tail_effects[:] = [e]
+            t, shots = 5000, []
+            while eng.playing(t):
+                shots.append(show(t))
+                t += 16
+            whole = far(*stills)
+            self.assertGreater(whole, 0, kind)
+            self.assertLess(far(shots[0], stills[0]), whole * 0.1 + 200, kind)
+            self.assertLess(far(shots[-1], stills[1]), whole * 0.1 + 200, kind)
+            steps = [far(p, q) for p, q in zip(shots[1:], shots[2:])]
+            self.assertLess(max(steps), whole * 0.25 + 200, kind)
+        eng.options["graphics"] = "classic"
+        d.hires_k = 0
+        eng.tail_effects[:] = [Effect("wipe", with_him, to=(22, {}))]
+        d.compose(eng, None, 9000)
+        self.assertIsNone(d._blend)
 
     def test_chapter_cheat_needs_c_held(self):
         import pygame
@@ -1589,6 +1855,142 @@ class SettingsMenu(unittest.TestCase):
         d.hires_k = 0                                            # classic: drawn as before
         d.compose(eng, (150, 60))
         self.assertEqual(d._ops, [])
+
+    def test_the_replies_are_smaller_at_big_resolutions(self):
+        """The reply panel too: each reply is clicked where it is seen."""
+        import pygame
+        from kgb.display import Display
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng, d = self.eng, Display(self.eng.game)
+        eng.choice_list = lambda: (None, [(1, "Yes.", False), (2, "A longer reply, to the point.", True),
+                                          (3, "No.", False)])
+        picked = []
+        eng.choose = lambda e, kids=False: picked.append(e)
+        for k, ratio in ((3, 1), (5, 0.8), (7, 5 / 7)):
+            eng.messages.clear()
+            eng.tail_effects.clear()
+            eng._effects.clear()
+            d.hires_k = k
+            d.compose(eng, (0, 0))
+            self.assertEqual(eng.menu_ratio, ratio)
+            self.assertEqual(sum(op[5] == "layer" for op in d._ops), int(ratio != 1))
+            cx, cy = eng.menu_centre()
+            self.assertEqual(cy, 128.5)                          # 33 rows from 112
+            picked.clear()
+            for _, _, _, (x, y, w, h) in eng.choice_box()[5]:
+                eng.click(int(cx + (x + w / 2 - cx) * ratio), int(cy + (y + h / 2 - cy) * ratio))
+            self.assertEqual(picked, [1, 2, 3])
+
+    def test_the_red_line_is_smaller_at_big_resolutions(self):
+        """The line above the panel: the same steps, centred, inside its black strip."""
+        import pygame
+        from kgb.display import Display, STRIP_Y, letter_px
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng, d = self.eng, Display(self.eng.game)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng._effects.clear()
+        for k in (3, 5, 7, 10):
+            d.hires_k = k
+            img = d.compose(eng, (160, 60))
+            lines = [op for op in d._ops if op[5] == "status"]
+            self.assertEqual(len(lines), int(letter_px(k) != k))
+            if not lines:
+                continue
+            strip = img.subsurface((0, STRIP_Y, 320, 9))
+            self.assertEqual({tuple(strip.get_at((x, y)))[:3] for x in range(320) for y in range(9)}, {(0, 0, 0)})
+            win = pygame.Surface((320 * k, 200 * k))
+            d.draw_hires(win, k, 0, 0)
+            red = [(x, y) for y in range(200 * k) for x in range(0, 320 * k)
+                   if win.get_at((x, y))[:3] == lines[0][4]] if k == 5 else []
+            if red:
+                self.assertGreaterEqual(min(y for _, y in red), STRIP_Y * k)
+                self.assertLessEqual(max(y for _, y in red), (STRIP_Y + 9) * k)
+                self.assertLess(abs(min(x for x, _ in red) + max(x for x, _ in red) - 320 * k), 4 * k)
+
+    def test_the_save_list_is_smaller_at_big_resolutions(self):
+        """The save and load screens: smaller, so more saves fit; clicks land where they are
+        seen, and a loaded game rolls down over the list as it was."""
+        import pygame
+        from kgb.display import Display, SAVES_BG
+        from kgb.engine import SAVES_BACK
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng, d = self.eng, Display(self.eng.game, animate=False)
+        eng.display = d
+        for n in range(1, 8):
+            eng.save_game(n)
+        for k, shown in ((0, 4), (3, 4), (5, 5), (7, 5), (10, 5)):
+            d.hires_k = k
+            eng._open_saves("load")
+            d.compose(eng, (0, 0))
+            self.assertEqual(len(eng.saves_rows()), shown)
+            r, mid = eng.menu_ratio, eng.saves_height() / 2
+            def seen(x, y):
+                return int(160 + (x - 160) * r), int(100 + (y - mid) * r)
+            for _, (x, y, w, h) in eng.saves_rows():
+                self.assertLess(seen(x, y + h)[1], 200)          # all of it on the screen
+                self.assertEqual(eng.saves_at(*eng.menu_point(*seen(x + 40, y + h / 2))), (x, y, w, h))
+            slot, rect = eng.saves_rows()[-1]
+            _, _, (bx, by, bw, bh) = eng.saves_buttons(slot, rect)[0]
+            eng.click(*seen(bx + bw / 2, by + bh / 2))
+            self.assertEqual(eng.saves_view["confirm"], slot)
+            eng.click(*seen(SAVES_BACK[0] + 8, SAVES_BACK[1] + 8))
+            self.assertIsNone(eng.saves_view)
+        d.hires_k = k = 5
+        eng._open_saves("load")
+        frame = d.compose(eng, (0, 0), 1000)
+        before = pygame.transform.scale(frame, (1600, 1000))
+        d.draw_hires(before, k, 0, 0)
+        eng.saves_view = None
+        eng.load_game(1)
+        for now in (1010, 1200):
+            frame = d.compose(eng, (0, 0), now)
+        layer = [op for op in d._ops if op[5] == "layer"]
+        self.assertEqual(len(layer), 1)
+        spans = layer[0][4]
+        self.assertTrue(spans and spans[0][0] > 0)               # the top is the new room's
+        after = pygame.transform.scale(frame, (1600, 1000))
+        d.draw_hires(after, k, 0, 0)
+        a, b = spans[-1]
+        same = pygame.Rect(0, a * k + 5, 1600, (b - a) * k - 10)
+        self.assertEqual(pygame.image.tostring(after.subsurface(same), "RGB"),
+                         pygame.image.tostring(before.subsurface(same), "RGB"))
+        self.assertNotEqual(set(before.get_at((800, y))[:3] for y in range(1000)), {SAVES_BG})
+
+    def test_the_menus_are_smaller_at_big_resolutions(self):
+        """Enhanced: the same steps as the speech; a click lands on the row that is seen there."""
+        import pygame
+        from kgb.display import Display, letter_px
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng, d = self.eng, Display(self.eng.game)
+        for k in (0, 3, 4, 5, 7, 10):
+            eng.settings_menu()
+            d.hires_k = k
+            d.compose(eng, (0, 0))
+            px = letter_px(k) if k else 0
+            layers = [op for op in d._ops if op[5] == "layer"]
+            self.assertEqual(len(layers), int(px != k))
+            self.assertEqual(eng.menu_ratio, px / k if k else 1)
+            cx, cy = eng.menu_centre()
+            for e, _, kids, (x, y, w, h) in eng.choice_box()[5]:
+                if px != k:                                      # as drawn: about the middle
+                    self.assertEqual(layers[0][0]["px"], px)
+                spot = (int(cx + (x + w / 2 - cx) * eng.menu_ratio), int(cy + (y + h / 2 - cy) * eng.menu_ratio))
+                self.assertEqual(eng.choice_at(*eng.menu_point(*spot)), (e, kids))
+            box = eng.choice_box()
+            eng.click(int(cx), int(cy + (box[1] - 6 - cy) * eng.menu_ratio))
+            self.assertEqual(eng.menu[0], "Settings")            # the title bar: nothing
+            if px != k:
+                eng.click(int(cx), int(box[1] + box[3] - 1))     # below the smaller menu: outside
+                self.assertIsNone(eng.menu)
 
     def test_header_is_a_title_bar_not_a_row(self):
         eng = self.eng

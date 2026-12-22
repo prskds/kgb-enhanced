@@ -1,8 +1,11 @@
 # kgb-python
 
-A clean-room Python reimplementation of **KGB**, the 1992 adventure game by Cryo Interactive, and its expanded
-CD release **Conspiracy**, which adds a fourth chapter. You play Captain Rukov, newly transferred to
-Department P of the KGB in Moscow in August 1991, investigating what first looks like a minor death.
+**A clean-room Python port with upscaled graphics, which supports a classic mode.**
+
+It plays **KGB**, the 1992 adventure game by Cryo Interactive, and its expanded CD release
+**Conspiracy**, which adds a fourth chapter, from your own copy of the game. You play Captain Rukov,
+newly transferred to Department P of the KGB in Moscow in August 1991, investigating what first looks
+like a minor death.
 
 The engine reads the original game's data files and runs the original chapter scripts in a Python
 interpreter. It's written from what the files contain and from how the original program behaves: rooms,
@@ -13,9 +16,11 @@ You choose how it looks, at any whole-number size your screen holds (960x600 and
 
 - **Classic** is the game as it played in 1992: the original pictures and text, pixel for pixel, only
   larger.
-- **Enhanced** keeps the same game and adds the port's own touches: the menus' text drawn at your
-  screen's resolution, bolder and easier to read, and (with the redrawn pictures, a separate download)
-  the pictures redrawn at four times the detail, sharper and cleaner.
+- **Enhanced** keeps the same game with upscaled graphics: every picture redrawn at four times the
+  detail, sharper and cleaner, the text drawn at your screen's resolution, and smooth transitions
+  between rooms, portraits and people coming and going.
+
+Both are in the one download, and you can switch between them in the settings at any time.
 
 The music can be the original AdLib sound, an enhanced AdLib in stereo, or the Roland MT-32 version through
 a MIDI device. The very first start asks which you want; all of it can be changed later in the settings.
@@ -48,25 +53,15 @@ the three releases works: Conspiracy (CD), KGB on floppy disks, or the KGB beta.
 ### The game (Windows)
 
 1. Download `KGB-python-...-windows.zip` from the [Releases page](https://github.com/prskds/kgb-python/releases)
-   and unzip it. You get a folder named `KGB`.
+   and unzip it. You get a folder named `KGB`. This one file holds everything, the redrawn pictures too.
 2. Copy your game's folder into that `KGB` folder, under any name.
 3. Start `KGB.exe`.
 
-The first start asks how the game should look and sound. Both **Classic** and **Enhanced** work with just
-this download; Enhanced then means sharper menu text.
+The first start asks how the game should look and sound: choose **Enhanced** for the upscaled graphics or
+**Classic** for the game as it was in 1992. To change it later, open the settings (the button at the bottom
+left) > Graphics.
 
-### Add the redrawn pictures (optional)
-
-4. Also download `KGB-python-...-redrawn-pictures.zip` from the same page, and unzip it in the same place,
-   so that a `remaster` folder appears inside `KGB`, next to `KGB.exe`.
-5. Choose **Enhanced** on the first start, or later in the settings (the button at the bottom left):
-   Graphics > Mode: Enhanced. Graphics > Redrawn pictures is then On.
-
-| You want | Download | Choose |
-|---|---|---|
-| The game as it was in 1992 | the game zip | Classic |
-| The game with sharper text | the game zip | Enhanced |
-| The game with the redrawn pictures too | both zips, unzipped in the same place | Enhanced |
+If you have the older version with its separate redrawn-pictures download, you only need this one now.
 
 ### From the source code (any system with Python)
 

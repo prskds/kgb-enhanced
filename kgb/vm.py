@@ -98,6 +98,10 @@ class Hooks:
     def move(self, *args):
         self.log.append(("move", args))
 
+    def moved(self, who, old, room):
+        """Character `who` went from room `old` to `room` (0 = nowhere), by op 16 or by writing
+        his room: the original draws it there and then (@0x48bf)."""
+
     def place(self, *args):
         self.log.append(("place", args))
 
@@ -144,7 +148,10 @@ class Machine:
 
     @property
     def room(self):
-        return self.cur_byte(CUR_ROOM)
+        """The room the player is in: cur+0x2d, which only moving writes (@0x4ab1 sets both).
+        A script may borrow cur+0x29 (cur_room) as an index for a while and put it back from
+        cur+0x2d (playing the recorder, chapter 2, L7f33: recording n's record is room[n])."""
+        return self.cur_byte(TRAVEL_ROOM) or self.cur_byte(CUR_ROOM)
 
     @property
     def clock(self):
@@ -214,7 +221,10 @@ class Machine:
         elif kind == 1:
             self._set_nibble(base + (f >> 1), f & 1, min(value, 0xF))
         elif kind == 2:
-            d[base + f] = 0xFF if value > 0xFF else value
+            if k == 1 and f == CHR_ROOM and value <= 0xFF:
+                self.move(lo, value)                 # @0x3ad4 -> 0x479c: as op 16 does
+            else:
+                d[base + f] = 0xFF if value > 0xFF else value
         else:
             struct.pack_into("<H", d, base + f * 2, value)
 
@@ -426,6 +436,7 @@ class Machine:
                 self.reset_choices()
             self.offer(a)
         elif c in (8, 9):
+            self._spoke = True
             more, speaker = False, None
             if self._select is not None:              # after a select: only the chosen phrase
                 n, self._select = self._select, None
@@ -908,8 +919,9 @@ class Machine:
                 mine = [a & 0x3FF for a in self.room_zones(room) if a >> 10 == who and a >> 8 not in (0, 0xFF)]
                 if mine:
                     sprite = cur if cur in mine else mine[0]
-        self.data[rec + CHR_ROOM] = room
+        old, self.data[rec + CHR_ROOM] = self.data[rec + CHR_ROOM], room
         struct.pack_into("<H", self.data, rec + CHR_SPRITE, sprite)
+        self.hooks.moved(who, old, room)
 
     def start(self):
         """Start the chapter: section 0 runs once (script_run_main, called only from @0x14fd).
@@ -923,6 +935,7 @@ class Machine:
         test cur_room right after setting it). Loading a room (@0x4b08) clears bit 7 ("said
         here") of every phrase flag and sets room[cur].bit0, "visited" (Golitsin's sister waits
         for room 49 to have been seen)."""
+        self.data[self.cur + TRAVEL_ROOM] = room      # (written directly: no script moved you)
         self._set_cur_byte(CUR_ROOM, room)
         self._load_room()
 
@@ -1017,8 +1030,13 @@ class Machine:
                 if self.field(3, i, ITEM_OWNER) == who and self.field(3, i, ITEM_NAME, True)]
 
     def take_from(self, item, who):
-        """Take an item off a searched character. No script handles this (section 1 has no Take);
-        the program must do it, so this simply gives the item to the player (a guess)."""
+        """Take an item off a searched character: the script's own Take, as from the floor (it
+        undresses the body in chapter 2 when his hat or raincoat goes, L8694). Should it end
+        with the item still theirs and nothing said, the player simply gets it."""
+        self._spoke = False
+        self.take(item, 0)
+        if self._spoke or self.field(3, item, ITEM_OWNER) != who:
+            return
         p = self.record(3, item)
         self.data[p + ITEM_ROOM] = self.data[p + ITEM_LINK] = 0
         self.data[p + ITEM_OWNER] = CARRIED

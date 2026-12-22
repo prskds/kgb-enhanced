@@ -10,13 +10,16 @@ The engine gives an 8-bit frame (room, panel, characters); this module composes 
   - the cursor, with the verb's word beside it.
 Colours and box sizes are read off screenshots of the original, not traced in the program.
 """
+import math
 import random
 import struct
+import zlib
 
 import pygame
 
 from .cryo import decompress_a
 from .pac import parse_bank
+from .smooth import ROOMS, Smooth
 
 SCREEN_W, SCREEN_H, VIEW_H = 320, 200, 149
 STRIP_Y = 149                      # the black strip of TAB (rows 149-158)
@@ -138,6 +141,34 @@ class Font:
         return out
 
 
+def letter_px(k):
+    """Enhanced: how many screen pixels a letter pixel of speech and narration takes when the
+    picture's take `k`. The bigger the picture, the bigger the step down, always a whole number
+    so the letters stay sharp: as the picture up to 4x, one less at 5x and 6x, then about 2/3."""
+    return k if k < 5 else k - 1 if k < 7 else round(k * 0.69)
+
+
+class SmallerFont:
+    """`font` with letter pixels of `px` screen pixels in a picture of `k`: measured in game
+    pixels (fractions), and always drawn once the picture is on the screen (Display._ops)."""
+
+    def __init__(self, font, px, k, later):
+        self.font, self.px, self.ratio, self.later = font, px, px / k, later
+        self.h = font.h * self.ratio
+
+    def width(self, text):
+        return self.font.width(text) * self.ratio
+
+    def wrap(self, text, width):
+        return self.font.wrap(text, width / self.ratio)
+
+    def letters(self, text, colour):
+        return self.font.letters(text, colour)
+
+    def draw(self, surf, text, x, y, colour):
+        self.later((self, text, x, y, tuple(colour[:3]), "edge"))
+
+
 class Portrait:
     """XXXX.SQX: word 0 = paragraph offset of the sprite bank; at +0x14 word offsets (relative to
     +0x14) of pictures, each a list of (frame+1, x, y) ending in 0. Picture 0 = the whole face."""
@@ -229,7 +260,7 @@ def _over(mouse, rect):
         rect[1] <= mouse[1] < rect[1] + rect[3]
 
 
-class Display:
+class Display(Smooth):
     def __init__(self, game, animate=False):
         self.game = game
         self.animate = animate
@@ -319,10 +350,25 @@ class Display:
         """The list of saved games, full screen (Engine.saves_rows): each row a beige strip,
         the save's number, place, chapter and game clock, and when it was saved, on the left;
         the room as it was, on the right."""
-        from .engine import (SAVES_X, SAVES_Y, SAVES_W, SAVES_ROW_H, SAVES_BACK, SAVES_NEW,
-                             THUMB_W, THUMB_H)
         out = pygame.Surface((SCREEN_W, SCREEN_H))
         out.fill(SAVES_BG)
+        if eng.menu_ratio == 1:
+            self._saves_list(out, eng, mouse)
+        else:                                         # smaller at the big resolutions, so longer
+            layer = pygame.Surface((SCREEN_W, eng.saves_height()))
+            layer.fill(SAVES_BG)
+            before, self._ops = self._ops, []
+            self._saves_list(layer, eng, eng.menu_point(*mouse) if mouse else None)
+            text, self._ops = self._ops, before
+            self._put_layer(layer, text, letter_px(self.hires_k),
+                            (SCREEN_W / 2, eng.saves_height() / 2), (SCREEN_W / 2, SCREEN_H / 2))
+        if mouse is not None:
+            self.cursor(out, eng, mouse)
+        return out
+
+    def _saves_list(self, out, eng, mouse):
+        from .engine import (SAVES_X, SAVES_Y, SAVES_W, SAVES_ROW_H, SAVES_BACK, SAVES_NEW,
+                             THUMB_W, THUMB_H)
         kind = eng.saves_view["kind"]
         self.title_bar(out, "Save game" if kind == "save" else "Load game", SAVES_X, 3,
                        SAVES_W + 18, 15)
@@ -372,9 +418,6 @@ class Display:
                 pts = [(ax + 7, ay + 2), (ax + 1, ay + 10), (ax + 13, ay + 10)] if up else \
                       [(ax + 7, ay + 12), (ax + 1, ay + 4), (ax + 13, ay + 4)]
                 pygame.draw.polygon(out, ARROW_RED, pts)
-        if mouse is not None:
-            self.cursor(out, eng, mouse)
-        return out
 
     def _small_button(self, out, rect, label, mouse):
         """A small beige button (New save, a row's Delete), red under the pointer."""
@@ -411,12 +454,17 @@ class Display:
         self._underlays, self._shades, self._frame, self._glow = [], [], None, None
         self._row_layer = None                     # the blind's new rows, redrawn (_under_unroll)
         self._rm_active = self._remaster_on(eng)
+        self._blend, self._outline, self._dim = None, None, 1.0
+        self._softly = self._soft_on(eng, now)     # Enhanced: smooth.py's transitions
         hires = getattr(self, "hires_k", 0) >= 2
+        eng.menu_ratio = letter_px(self.hires_k) / self.hires_k if hires else 1
         self.small.defer = self.big.defer = self._defer if hires else None
         if hires:
             self._cursor_layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
         # Enhanced: the red line in the black strip gets a block shadow (status_line).
         self._shadow = eng.options.get("graphics") == "enhanced"
+        self._from_list = self.__dict__.get("_list_shown", False)   # (the unroll)
+        self._list_shown = bool(eng.saves_view)
         if eng.saves_view:
             out = self.saves_screen(eng, mouse)
             self._last = out.copy()                   # a game loaded from it rolls down over it
@@ -466,7 +514,7 @@ class Display:
         room = scene[0]
         if not self._rm_active or not 1 <= room <= eng.pack.room_count:
             return
-        dark = eng.darkness(room) if dark is None else dark
+        dark = eng.scene_dark(scene) if dark is None else dark
         here = tuple(sorted(scene[1].items()))
         key = ("scene", id(eng.pack), room, here, dark)
         cache = self._rm_cache
@@ -699,6 +747,18 @@ class Display:
                 out.append(r)
         return out
 
+    def _whole_screen(self, eng, e):
+        """The blind's new picture with its panel as it will stand: slot, clock and red line
+        (its text kept apart when it is drawn at screen size)."""
+        new = e.cache["new"]
+        kept, self._ops = self._ops, []
+        self._slot(new, eng)
+        self.clock(new, eng)
+        name = eng.room_name(e.to[0])
+        if name:
+            self.status_line(new, name)
+        e.cache["new_text"], self._ops = self._ops, kept
+
     def _new_room_rows(self, eng, e, k):
         """The blind's new room, redrawn at k times, as rows (k screen rows each): the blind
         shows them mirrored and shifted, not in place. Made once per effect and size."""
@@ -708,10 +768,13 @@ class Display:
             kept = self._underlays, self._shades, self._frame, self.__dict__.get("_row_layer")
             self._underlays, self._shades, self._frame, self._row_layer = [], [], new, None
             self._under_scene(eng, e.to)
+            if e.cache["height"] == SCREEN_H:
+                self._under_panel(eng)
             big = pygame.transform.scale(new, (SCREEN_W * k, SCREEN_H * k))
             self.draw_remaster(big, new, k, 0, 0)
+            self._draw_text(big, e.cache.get("new_text", ()), k, 0, 0, 255)
             self._underlays, self._shades, self._frame, self._row_layer = kept
-            e.cache[key] = [big.subsurface((0, r * k, SCREEN_W * k, k)).copy() for r in range(VIEW_H)]
+            e.cache[key] = [big.subsurface((0, r * k, SCREEN_W * k, k)).copy() for r in range(e.cache["height"])]
         return e.cache[key]
 
     def _under_unroll(self, eng, e, rows):
@@ -732,7 +795,7 @@ class Display:
                 self._underlays.append(u[:4] + (first,) + tuple(u[5:7]) + ((old, spans),))
         k = getattr(self, "hires_k", 0)
         self._row_layer = (self._new_room_rows(eng, e, k),
-                           [(y, src) for y, src in enumerate(rows) if src is not None and src < VIEW_H])
+                           [(y, src) for y, src in enumerate(rows) if src is not None and src < len(rows)])
 
     @staticmethod
     def _spans_mask(spans):
@@ -762,7 +825,6 @@ class Display:
     def draw_remaster(self, window, frame, k, ox, oy, level=1.0):
         """After `frame` (the composed 1x frame) is on the window at k times: the redrawn
         pictures over the pixels that still show their original."""
-        import zlib
         rows = self.__dict__.get("_row_layer")
         if (not self.__dict__.get("_underlays") and not rows) or frame is None:
             return
@@ -893,10 +955,22 @@ class Display:
         self._ops.append((font, text, x, y, tuple(colour[:3]), style))
         return True
 
+    def speech_font(self):
+        """The letters of speech and narration: smaller than the picture's pixels at the big
+        resolutions (Enhanced; letter_px), else the game's own."""
+        k = getattr(self, "hires_k", 0)
+        if not self.big.defer or letter_px(k) == k:
+            return self.big
+        fonts = self.__dict__.setdefault("_smaller", {})
+        if k not in fonts:
+            fonts[k] = SmallerFont(self.big, letter_px(k), k, lambda op: self._ops.append(op))
+        return fonts[k]
+
     def hires_text(self, font, text, colour, style, k):
         """The text at k times, the letters still blocky. bold: strokes k//4 screen pixels
         wider (at least one), the panel's dark brown deepened, no shadow; edge: the letters
         ringed by a dark edge 2k/3 screen pixels thick. Returns (surface, margin)."""
+        k = getattr(font, "px", k)
         key = (id(font), text, colour, style, k)
         cache = self.__dict__.setdefault("_hires", {})
         if key in cache:
@@ -913,6 +987,9 @@ class Display:
         if style == "bold":
             for dx in range(max(1, k // 4) + 1):
                 out.blit(big, (m + dx, m))
+        elif style == "status":                       # its shadow: one letter pixel down and right
+            out.blit(pygame.transform.scale(font.letters(text, shadow_of(colour)), (w, h)), (m + k, m + k))
+            out.blit(big, (m, m))
         else:
             t = max(1, round(2 * k / 3))
             dark = pygame.transform.scale(font.letters(text, EDGE), (w, h))
@@ -928,20 +1005,30 @@ class Display:
         """After the picture is on the screen at k times: the text kept back, then the pointer.
         `level` < 1 while the picture fades."""
         alpha = max(0, min(255, round(255 * level)))
-        for font, text, x, y, colour, style in getattr(self, "_ops", ()):
-            img, m = self.hires_text(font, text, colour, style, k)
-            if alpha < 255:
-                img = img.copy()
-                img.set_alpha(alpha)
-            window.blit(img, (ox + x * k - m, oy + y * k - m))
-        layer = getattr(self, "_cursor_layer", None)
+        self._draw_text(window, getattr(self, "_ops", ()), k, ox, oy, alpha)
+        self._finish_soft(window, k, ox, oy)
+        layer, self._beneath = getattr(self, "_cursor_layer", None), None
         if layer is not None:
             box = layer.get_bounding_rect()
             if box.w:
                 part = pygame.transform.scale(layer.subsurface(box), (box.w * k, box.h * k))
                 if alpha < 255:
                     part.set_alpha(alpha)
+                under = pygame.Rect(ox + box.x * k, oy + box.y * k, *part.get_size()).clip(window.get_rect())
+                if self.soft and under.w and under.h:   # what the pointer covers (keep_shown)
+                    self._beneath = window.subsurface(under).copy(), under.topleft
                 window.blit(part, (ox + box.x * k, oy + box.y * k))
+
+    def _draw_text(self, window, ops, k, ox, oy, alpha):
+        for font, text, x, y, colour, style in ops:
+            if style == "layer":                      # a menu, smaller than the picture
+                self._draw_layer(window, font, x, y, k, ox, oy, alpha, colour)
+                continue
+            img, m = self.hires_text(font, text, colour, style, k)
+            if alpha < 255:
+                img = img.copy()
+                img.set_alpha(alpha)
+            window.blit(img, (round(ox + x * k) - m, round(oy + y * k) - m))
 
     # ---- the port's first start: the music and the look, chosen before anything plays ----
     WELCOME_TOGGLE = "toggle"                          # a button that turns its setting on and off
@@ -1038,13 +1125,31 @@ class Display:
         return out
 
     def status_line(self, surf, text):
-        """The red line in the black strip above the panel (Enhanced: with a block shadow)."""
+        """The red line in the black strip above the panel (Enhanced: with a block shadow, and
+        smaller at the big resolutions, by the same steps as the speech)."""
+        k = getattr(self, "hires_k", 0)
+        if self.small.defer and letter_px(k) != k:
+            f = SmallerFont(self.small, letter_px(k), k, None)
+            y = STRIP_Y + 1 + 3.5 * (1 - f.ratio)     # the letters' 7 rows stay centred
+            self._ops.append((self._status_font(f), text, (SCREEN_W - f.width(text)) / 2, y, RED, "status"))
+            return
         self.small.draw(surf, text, (SCREEN_W - self.small.width(text)) // 2, STRIP_Y + 1, RED,
                         getattr(self, "_shadow", False))
+
+    def _status_font(self, font):
+        """One font object a size: the drawn texts are kept by it (hires_text)."""
+        return self.__dict__.setdefault("_status_fonts", {}).setdefault((font.px, font.ratio), font)
 
     def notice(self, surf, title, text, where):
         """A small box in the settings menu's style: a title bar over beige rows (one for each
         line of `text`). Centred in the view, or in the top right corner."""
+        if any(op[5] == "layer" for op in self._ops):  # over a menu that is on a layer: one too
+            layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+            before, self._ops = self._ops, []
+            self.notice(layer, title, text, where)
+            ops, self._ops = self._ops, before
+            self._put_layer(layer, ops, self.hires_k, (0, 0))
+            return
         from .engine import MENU_HEADER_H, CHOICE_ROW_H, VIEW_H
         lines = text.split("\n")
         w = max([self.small.width(t) for t in lines] + [self.small.width(title)]) + 24
@@ -1083,7 +1188,13 @@ class Display:
         if key is None and not eff:
             key = self._still_talking(eng)            # the portrait stays for the whole talk
         if now is not None:
-            if key and key != self._key and self._last is not None:
+            if self._softly:
+                if key != self._key and self._last is not None:
+                    self._start_fade()
+                self._zoom = None
+                if eff and self._fade:
+                    eff.start = now                   # the effect waits for the portrait to go
+            elif key and key != self._key and self._last is not None:
                 base = self._last.copy()
                 if self.__dict__.get("_last_had_box"):    # a reply picked: the squares come in
                     room = self.rgb(eng, eng.frame())       # over the room, not the menu clicked
@@ -1124,23 +1235,27 @@ class Display:
             self.clock(out, eng)
             self._last = out.copy()
             return out
+        whole = False
         if eff:
             self._fx_where = self._fx_spans = self._fx_scenes = self._fx_unroll = None
-            out = self.effect(eng, eff, now - eff.start)
+            smooth = self._softly and eff.kind in ROOMS
+            out = self._soft_effect(eng, eff, now) if smooth else self.effect(eng, eff, now - eff.start)
             self._frame = out
-            if self._fx_unroll and self._rm_active:   # the blind coming down
+            whole = eff.cache.get("height") == SCREEN_H   # the panel is part of what comes down
+            if self._fx_unroll:                       # the blind coming down
                 self._under_unroll(eng, *self._fx_unroll)
             elif self._fx_spans and self._rm_active:  # a wipe or a sweep: each room's redraw, as
                 self._under_sweep(eng, eff)           # still, shown on its own part
             elif self._fx_where and self._rm_active:  # two rooms (or with and without someone):
                 a, b = self._fx_scenes or (eff.scene, eff.to)     # each on its own part
                 self._under_rooms(eng, ((a, self._fx_where[0]), (b, self._fx_where[1])))
-            else:
+            elif not smooth:
                 for scene in (eff.scene, eff.to):     # rooms showing through the effect
                     if scene:
                         self._under_scene(eng, scene)
-            self._under_panel(eng)
-            self._slot(out, eng)
+            if not whole:
+                self._under_panel(eng)
+                self._slot(out, eng)
             if eff.kind in ("in", "out", "swap"):    # someone comes or goes: you stay hidden
                 self.hiding_sign(out, eng)
             if eff.kind == "take":
@@ -1166,9 +1281,10 @@ class Display:
                 self.rewind_overlay(out, eng, mouse)
         if self._zoom:
             out.fill((0, 0, 0), (0, STRIP_Y, SCREEN_W, 9))    # the old room's name
-        self.clock(out, eng)
+        if not whole:
+            self.clock(out, eng)
         st = eng.status(mouse) or eng.room_name(eng.view_scene()[0])
-        if st:
+        if st and not whole:
             self.status_line(out, st)
         if not eff and not self._zoom and not eng.messages:
             self.choices(out, eng, mouse)             # the panel covers the status line
@@ -1342,13 +1458,19 @@ class Display:
         if name == "out":
             room = self.rgb(eng, eng.screen_for(e.scene))
             self._slot(room, eng)
-            self._seq_redraws(eng, e.scene, 1 - f)
-            return self._faded(room, 1 - f), True
+            level = self._level(1 - f)
+            self._seq_redraws(eng, e.scene, level)
+            return self._faded(room, level), True
         if name == "black":
             return black, False
         if name in ("tab_in", "tab"):
-            self._seq_redraws(eng, None, f if name == "tab_in" else 1)
-            return self._faded(tab, f if name == "tab_in" else 1), True
+            level = self._level(f if name == "tab_in" else 1)
+            self._seq_redraws(eng, None, level)
+            return self._faded(tab, level), True
+        if name == "clock" and self._softly:
+            self._seq_redraws(eng, None, 1)
+            self._soft_clock(eng, e, f)
+            return tab, True
         if name == "clock":
             out = self._clock_wipe(tab, self.rgb(eng, eng.screen_for(e.to)), f)
             self._seq_redraws(eng, None, 1)
@@ -1358,7 +1480,7 @@ class Display:
         out = pic.copy()
         if e.kind == "intro" and "pic" in done:
             self._intro_text(eng, e, out, pal, name, f, done, t)
-        level = f if name == "pic_in" else 1 - f if name == "pic_out" else 1.0
+        level = self._level(f if name == "pic_in" else 1 - f if name == "pic_out" else 1.0)
         self._seq = (pic, 0 if level >= 1 else round(255 * (1 - max(0.0, level))))
         if level < 1:
             return self._faded(out, level), False
@@ -1504,11 +1626,16 @@ class Display:
         from .engine import TAKE_TO
         x1, y1, x2, y2 = e.box
         k = min(15, int(16 * t / e.duration))
+        if self._softly:
+            k = 16 * t / e.duration
         sx, sy, sw, sh = (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1 + 1, y2 - y1 + 1
         cx = sx + (TAKE_TO[0] - sx) * k / 16
         cy = sy + (TAKE_TO[1] - sy) * k / 16
         w = sw + (2 - sw) * k / 16
         h = sh + (2 - sh) * k / 16
+        if self._softly:
+            self._outline = (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+            return
         a, b = round(cx - w / 2), round(cy - h / 2)
         c, d = round(cx + w / 2) - 1, round(cy + h / 2) - 1
         pts = [(x, y) for x in range(a, c + 1) for y in (b, d)] + \
@@ -1534,20 +1661,27 @@ class Display:
                 e.cache["old"] = old
                 e.cache["old_ops"] = list(self.__dict__.get("_prev_ops") or [])
                 e.cache["new"] = self.rgb(eng, eng.screen_for(e.to))
-            n = min(VIEW_H, int(VIEW_H * t / e.duration))
-            rows = [None] * VIEW_H                    # screen row -> row of the new picture
+                # The port's own: over the full-screen list of saves the panel comes down with
+                # the room (the original has no such screen: its panel never leaves).
+                e.cache["height"] = SCREEN_H if self.__dict__.get("_from_list") else VIEW_H
+                if e.cache["height"] == SCREEN_H:
+                    self._whole_screen(eng, e)
+            height = e.cache["height"]
+            n = min(height, int(height * t / e.duration))
+            rows = [None] * height                    # screen row -> row of the new picture
             for k in range(1, n + 1):
-                r, left = k - 1, VIEW_H + 1 - k
+                r, left = k - 1, height + 1 - k
                 band = min(k, 32, left)
                 for j in range(band):
-                    if 0 <= r - j < VIEW_H:
+                    if 0 <= r - j < height:
                         rows[r - j] = r + j
-                if left < 0x75:
+                if left < height - 32:                # 0x75 for the view's 149 rows
                     for y in (r - band - 1, r - band):
-                        if 0 <= y < VIEW_H:
+                        if 0 <= y < height:
                             rows[y] = y
             out, new = e.cache["old"].copy(), e.cache["new"]
-            out.blit(new, (0, VIEW_H), (0, VIEW_H, SCREEN_W, SCREEN_H - VIEW_H))   # the panel
+            if height == VIEW_H:
+                out.blit(new, (0, VIEW_H), (0, VIEW_H, SCREEN_W, SCREEN_H - VIEW_H))   # the panel
             for y, src in enumerate(rows):
                 if src is not None:
                     out.blit(new, (0, y), (0, src, SCREEN_W, 1))
@@ -1556,11 +1690,18 @@ class Display:
             # and buttons), stays on the old screen until the blind reaches it; else its boxes
             # stood there empty.
             for op in e.cache.get("old_ops", ()):
-                top, h = op[3], op[0].h - 1                 # the letters' height
-                if top + h <= VIEW_H + 1 and \
-                        all(rows[y] is None for y in range(max(0, top - 1), min(VIEW_H, top + h + 1))):
+                if op[5] == "layer":                  # a menu or the load screen: its rows left
+                    left = [y for y in range(height) if rows[y] is None]
+                    starts = [y for y in left if y - 1 not in left]
+                    ends = [y + 1 for y in left if y + 1 not in left]
+                    self._ops.append(op[:4] + (list(zip(starts, ends)), "layer"))
+                    continue
+                top, h = int(op[3]), int(op[0].h) - 1       # the letters' height
+                if top + h <= height + 1 and \
+                        all(rows[y] is None for y in range(max(0, top - 1), min(height, top + h + 1))):
                     self._ops.append(op)
-            if self.__dict__.get("_rm_active"):       # see _under_unroll
+            if self.__dict__.get("_rm_active") or (height == SCREEN_H and getattr(self, "hires_k", 0) >= 2):
+                # see _under_unroll
                 e.cache.setdefault("rm_old", self.__dict__.get("_prev_rm"))
                 self._fx_unroll = (e, rows)
             self._fx_where = (self._spans_mask((y, 0, SCREEN_W) for y, src in enumerate(rows) if src is None),
@@ -1600,7 +1741,7 @@ class Display:
             if e.kind == "swap":                      # from the old picture to the new one
                 full, empty = eng.screen_for(e.to), eng.screen_for(e.scene)
             else:
-                full, empty = eng.screen_for(e.scene), eng.screen_for((room, rest))
+                full, empty = eng.screen_for(e.scene), eng.screen_for((room, rest), eng.scene_dark(e.scene))
             pts = [i for i in range(SCREEN_W * VIEW_H) if full[i] != empty[i]]
             random.Random(e.who).shuffle(pts)
             e.cache.update(pixels=pts, full=full, empty=empty)
@@ -1628,7 +1769,8 @@ class Display:
         # that ring out before the character was there: their outline showed.)
         room, here = e.scene
         rest = {c: s for c, s in here.items() if c != e.who}
-        with_who, without = (e.to, e.scene) if e.kind == "swap" else (e.scene, (room, rest))
+        with_who, without = (e.to, e.scene) if e.kind == "swap" else \
+            (e.scene, eng.like(e.scene, rest))
         m, done = e.cache.setdefault("shown_mask", [pygame.mask.Mask((SCREEN_W, SCREEN_H)), 0])
         if n < done:
             m.clear()
@@ -1656,16 +1798,18 @@ class Display:
             self._shades.append((tuple(rect), SHADE))   # the redrawn pictures get it too
 
     def _lines(self, surf, lines, cx, y, colour):
+        big = self.speech_font()
         for line in lines:
-            self.big.draw(surf, line, cx - self.big.width(line) // 2, y, colour)
-            y += self.big.h
+            w = big.width(line)
+            big.draw(surf, line, cx - (w // 2 if big is self.big else w / 2), y, colour)
+            y += big.h
 
     def message(self, surf, eng, msg):
-        who = getattr(msg, "speaker", 0)
+        who, big = getattr(msg, "speaker", 0), self.speech_font()
         if who == 0:                                  # narration: red, around y 51
-            lines = self.big.wrap(msg, 200)
-            w = max(self.big.width(l) for l in lines) + 20
-            h = len(lines) * self.big.h + 22
+            lines = big.wrap(msg, 200)
+            w = math.ceil(max(big.width(l) for l in lines)) + 20
+            h = math.ceil(len(lines) * big.h) + 22
             x, y = (SCREEN_W - w) // 2, max(4, 51 - h // 2)
             self._shade(surf, (x, y, w, h))
             self._lines(surf, lines, SCREEN_W // 2, y + 11, RED)
@@ -1673,8 +1817,8 @@ class Display:
         name = eng.line_portrait(msg) if who > 0 else None
         pic = self.portrait(name) if name else None
         if pic:                                       # portrait left, text right, dark band
-            lines = self.big.wrap(msg, 200)
-            h = len(lines) * self.big.h + 34                  # x 105-320 from y 20 (video)
+            lines = big.wrap(msg, 200)
+            h = math.ceil(len(lines) * big.h) + 34       # x 105-320 from y 20 (video)
             self.portrait_screen(surf, eng, who, band=(105, 20, SCREEN_W - 105, h), name=name)
             self._lines(surf, lines, (105 + SCREEN_W) // 2, 20 + 17, WHITE)
             return
@@ -1691,13 +1835,13 @@ class Display:
             cx = (x1 + x2) // 2 - 16
         # The text stays inside the band: wrapped to its width (a speaker standing nearer the
         # middle makes it narrower than 190), and moved in from an edge it would cross.
-        lines = self.big.wrap(msg, min(190, x2 - x1 - 2 * SPEECH_MARGIN))
-        half = max(self.big.width(l) for l in lines) // 2 if lines else 0
+        lines = big.wrap(msg, min(190, x2 - x1 - 2 * SPEECH_MARGIN))
+        half = math.ceil(max(big.width(l) for l in lines)) // 2 if lines else 0
         cx = max(x1 + SPEECH_MARGIN + half, min(x2 - SPEECH_MARGIN - half, cx))
-        h = max(78, len(lines) * self.big.h + 40)
+        h = max(78, math.ceil(len(lines) * big.h) + 40)
         y = max(4, 60 - h // 2)
         self._shade(surf, (x1, y, x2 - x1, h))
-        self._lines(surf, lines, cx, y + (h - len(lines) * self.big.h) // 2, WHITE)
+        self._lines(surf, lines, cx, y + (h - math.ceil(len(lines) * big.h)) // 2, WHITE)
 
     def portrait_screen(self, surf, eng, who, band=None, name=None):
         """The character's portrait over the empty room behind them (4x); with `band`, the dark
@@ -1708,20 +1852,32 @@ class Display:
         if pic is None:
             return
         buf, (bx, by, bw, bh) = eng.portrait_backdrop(who)
-        room = self.rgb(eng, buf).subsurface((bx, by, bw, bh))
-        surf.blit(pygame.transform.scale(room, (bw * 4, bh * 4)), (0, 0), (0, 0, SCREEN_W, VIEW_H))
         mine = self._rm_active and surf is self.__dict__.get("_frame")
+        # The enlarged room is kept while it stays the same: the redraws made for it then are too.
+        kept = self.__dict__.setdefault("_behind", {})
+        behind = (id(eng.pack), eng.view_scene()[0], bx, by, zlib.crc32(bytes(buf)), zlib.crc32(bytes(sum(map(list, eng.pal), []))))
+        if behind not in kept:
+            if len(kept) > 60:
+                kept.clear()
+            room = self.rgb(eng, buf).subsurface((bx, by, bw, bh))
+            full = pygame.Surface((SCREEN_W, VIEW_H), depth=24)
+            full.blit(pygame.transform.scale(room, (bw * 4, bh * 4)), (0, 0))
+            kept[behind] = [full, None]
+        full = kept[behind][0]
+        surf.blit(full, (0, 0))
         if mine:                                      # the redrawn room behind them, enlarged
-            hires = self._room_hires(eng, eng.view_scene()[0])
-            if hires is not None:
-                piece = hires.subsurface((bx * 4, by * 4, bw * 4, bh * 4))
-                big = pygame.transform.smoothscale(piece, (bw * 16, bh * 16))
-                self._under(surf.subsurface((0, 0, SCREEN_W, VIEW_H)).copy(),
-                            big.subsurface((0, 0, SCREEN_W * 4, VIEW_H * 4)), 0, 0)
+            if kept[behind][1] is None:
+                hires = self._room_hires(eng, eng.view_scene()[0])
+                if hires is not None:
+                    piece = hires.subsurface((bx * 4, by * 4, bw * 4, bh * 4))
+                    big = pygame.transform.smoothscale(piece, (bw * 16, bh * 16))
+                    kept[behind][1] = big.subsurface((0, 0, SCREEN_W * 4, VIEW_H * 4))
+            if kept[behind][1] is not None:
+                self._under(full, kept[behind][1], 0, 0, eng.scene_dark(eng.view_scene()))
         if band:
             self._shade(surf, band)
         face = pic.face
-        if band and self.animate:                     # lip movement while the line is shown
+        if band and self.animate and not self._fade:  # lip movement while the line is shown
             face = pic.talking[(pygame.time.get_ticks() // 150) % len(pic.talking)]
         at = (0, VIEW_H - pic.size[1])
         surf.blit(face, at)
@@ -1729,7 +1885,10 @@ class Display:
             hires = self._patches().hires(face)
             if hires is not None:
                 w, h = face.get_size()
-                self._under(surf.subsurface((at[0], at[1], w, h)).copy(), hires, *at)
+                key = behind + (band, id(face))
+                if key not in kept:
+                    kept[key] = surf.subsurface((at[0], at[1], w, h)).copy()
+                self._under(kept[key], hires, *at)
 
     def clock(self, surf, eng):
         """'4:04 PM' in POLH in the panel's black display (x 261-310, y 164-175): glyph 15 is the
@@ -1766,6 +1925,50 @@ class Display:
         return (0,) if self.small.defer else (0, 1)
 
     def choices(self, surf, eng, mouse):
+        """The reply panel, or the port's own menus. At the big resolutions (Enhanced) they are
+        smaller, by the same steps as the speech (letter_px): drawn on a layer of their own."""
+        if mouse:
+            mouse = eng.menu_point(*mouse)
+        if eng.menu_ratio == 1 or not eng.menu_centre():
+            self._choices(surf, eng, mouse)
+            return
+        layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+        before, self._ops = self._ops, []
+        try:
+            self._choices(layer, eng, mouse)
+        finally:
+            text, self._ops = self._ops, before
+        self._put_layer(layer, text, letter_px(self.hires_k), eng.menu_centre())
+
+    def _put_layer(self, layer, text, px, centre, at=None):
+        """Keep `layer` and its text for the screen, at px screen pixels a pixel, its point
+        `centre` on the picture's point `at` (the same one unless given)."""
+        self._ops.append(({"layer": layer, "text": text, "px": px, "centre": centre}, "",
+                          *(at or centre), None, "layer"))
+
+    def _draw_layer(self, window, part, x, y, k, ox, oy, alpha, spans=None):
+        """`spans`: only these rows of the picture, [(first, after the last)]."""
+        px, (cx, cy) = part["px"], part["centre"]
+        if "image" not in part:                       # once: a loaded game rolls down over it
+            box = part["layer"].get_bounding_rect()
+            img = pygame.transform.scale(part["layer"].subsurface(box), (box.w * px, box.h * px))
+            self._draw_text(img, part["text"], px, -box.x * px, -box.y * px, 255)
+            part["image"] = img, box
+        img, box = part["image"]
+        if not box.w:
+            return
+        img.set_alpha(alpha)
+        spot = ox + round(x * k - cx * px) + box.x * px, oy + round(y * k - cy * px) + box.y * px
+        if spans is None:
+            window.blit(img, spot)
+            return
+        before = window.get_clip()
+        for a, b in spans:
+            window.set_clip(pygame.Rect(ox, oy + a * k, SCREEN_W * k, (b - a) * k).clip(before))
+            window.blit(img, spot)
+        window.set_clip(before)
+
+    def _choices(self, surf, eng, mouse):
         from .engine import CHOICE_ROW_H
         box = eng.choice_box()
         if not box:
