@@ -39,11 +39,8 @@ The title, with the credits over it
 ![Chapter opening](docs/images/opening.png)
 The chapter opening, typed sentence and all
 
-![Rukov's office](docs/images/office.png)
-Rukov's first day at Department P
-
 ![Talking to Belov](docs/images/conversation.png)
-Choosing what to say to Belov
+Rukov's first day at Department P: choosing what to say to Belov
 
 ![The landing](docs/images/landing.png)
 A landing in a building on Kursk street
