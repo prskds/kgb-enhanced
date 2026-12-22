@@ -473,7 +473,7 @@ class Display(Smooth):
         if now is not None:
             self._prev_rm = self._rm_snapshot()       # for a mesh from this frame to the next
         if now is not None and now < eng.quit_prompt:
-            self.notice(out, "Quit", "Press Esc again to quit.", None)
+            self.notice(out, "Quit", "Press Esc again to quit.", None, small=True)
         elif now is not None and getattr(eng, "port_notice", None) and now < eng.port_notice[2]:
             self.notice(out, eng.port_notice[0], eng.port_notice[1], None)
         return out
@@ -1153,17 +1153,23 @@ class Display(Smooth):
         """One font object a size: the drawn texts are kept by it (hires_text)."""
         return self.__dict__.setdefault("_status_fonts", {}).setdefault((font.px, font.ratio), font)
 
-    def notice(self, surf, title, text, where):
+    def notice(self, surf, title, text, where, small=False):
         """A small box in the settings menu's style: a title bar over beige rows (one for each
-        line of `text`). Centred in the view, or in the top right corner."""
-        if any(op[5] in ("layer", "icon") for op in self._ops):  # over a menu on a layer: one too
+        line of `text`). Centred in the view, or in the top right corner. `small`: smaller at
+        the big resolutions, as the menus are (letter_px)."""
+        k = getattr(self, "hires_k", 0)
+        small = small and k >= 2 and letter_px(k) != k
+        from .engine import MENU_HEADER_H, CHOICE_ROW_H, VIEW_H
+        if small or any(op[5] in ("layer", "icon") for op in self._ops):  # over a menu on a layer: one too
             layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
             before, self._ops = self._ops, []
             self.notice(layer, title, text, where)
             ops, self._ops = self._ops, before
-            self._put_layer(layer, ops, self.hires_k, (0, 0))
+            if small:
+                self._put_layer(layer, ops, letter_px(k), (SCREEN_W / 2, VIEW_H / 2))
+            else:
+                self._put_layer(layer, ops, k, (0, 0))
             return
-        from .engine import MENU_HEADER_H, CHOICE_ROW_H, VIEW_H
         lines = text.split("\n")
         w = max([self.small.width(t) for t in lines] + [self.small.width(title)]) + 24
         h = CHOICE_ROW_H * len(lines) + 4
@@ -2081,20 +2087,42 @@ class Display(Smooth):
         self._ops.append(({"layer": layer, "text": text, "px": px, "centre": centre, "icons": icons}, "",
                           *(at or centre), None, "layer"))
 
+    # Making a menu or the list of saves at the screen's size takes long (40 ms and more), and
+    # from one frame to the next mostly only the pointer moves: the last ones made are kept.
+    LAYERS_KEPT = 4
+
+    @staticmethod
+    def _layer_key(part):
+        layer = part["layer"]
+        return (part["px"], layer.get_size(), tuple(part["text"]), tuple(part["icons"]),
+                layer.get_buffer().raw)
+
+    def _kept_layer(self, part):
+        part["key"] = self._layer_key(part)
+        return next((image for key, image in self.__dict__.get("_layers", ()) if key == part["key"]), None)
+
+    def _keep_layer(self, part):
+        kept = self.__dict__.setdefault("_layers", [])
+        kept.insert(0, (part.pop("key"), part["image"]))
+        del kept[self.LAYERS_KEPT:]
+
     def _draw_layer(self, window, part, x, y, k, ox, oy, alpha, spans=None):
         """`spans`: only these rows of the picture, [(first, after the last)]."""
         px, (cx, cy) = part["px"], part["centre"]
         if "image" not in part:                       # once: a loaded game rolls down over it
+            part["image"] = self._kept_layer(part)
+        if part["image"] is None:
             box = part["layer"].get_bounding_rect()
             img = pygame.transform.scale(part["layer"].subsurface(box), (box.w * px, box.h * px))
             for icon, x1, y1 in part["icons"]:        # its objects' pictures
                 img.blit(icon, ((x1 - box.x) * px, (y1 - box.y) * px))
             self._draw_text(img, part["text"], px, -box.x * px, -box.y * px, 255)
             part["image"] = img, box
+            self._keep_layer(part)
         img, box = part["image"]
         if not box.w:
             return
-        img.set_alpha(alpha)
+        img.set_alpha(alpha if alpha < 255 else None)     # (blending a whole screen takes long)
         spot = ox + round(x * k - cx * px) + box.x * px, oy + round(y * k - cy * px) + box.y * px
         if spans is None:
             window.blit(img, spot)

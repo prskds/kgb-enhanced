@@ -79,6 +79,7 @@ SAVE_DIR = os.path.join(ROOT, "saves")
 # for now (an upscaled set may come later).
 CLASSIC_SCALE = 3                 # Automatic size for Classic graphics: 960 x 600, if it fits
 DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "black", "graphics": "enhanced",
+                   "ratio": "wide",     # stretched over the whole screen, or "normal": 16:10
                    "copy": "",         # copy: the game folder chosen (relative to the project)
                    "music": "enhanced",  # settings menu > Music > Sound: the AdLib tunes
                    "remaster": True,    # Enhanced: the redrawn pictures (kgb/remaster.py)
@@ -90,6 +91,7 @@ DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "black", "graph
 MUSIC_DEVICES = ("enhanced", "original", "mt32")
 GRAPHICS = ("classic", "enhanced")     # enhanced: the port's own improvements, built up bit by bit
 BACKGROUNDS = ("black", "textured")    # around the picture: black, or TAB.SCR's faces (make_backdrop)
+RATIOS = ("normal", "wide")
 IN_USE = "\x01"                    # leads a menu line: the value in use (drawn as a mark)
 
 
@@ -112,6 +114,8 @@ def load_options():
         o["graphics"] = DEFAULT_OPTIONS["graphics"]
     if o["background"] not in BACKGROUNDS:
         o["background"] = DEFAULT_OPTIONS["background"]
+    if o["ratio"] not in RATIOS:
+        o["ratio"] = DEFAULT_OPTIONS["ratio"]
     if o["music"] not in MUSIC_DEVICES:
         o["music"] = DEFAULT_OPTIONS["music"]
     return o
@@ -1350,10 +1354,13 @@ class Engine(Hooks):
             return V.TAKE                             # "Take the rubles." (recording of the original)
         if target == (V.LINK, HOTEL_BED) and not self.held and self._tired():
             return V.USE
-        if self.chapter == 2 and target == (V.CHR, CHAPKIN) and not self.held and \
-                self.vm.get(0x2A00 | CHAPKIN) == 3:
-            return V.TALK                             # injected: he is awake, and answers
+        if target == (V.CHR, CHAPKIN) and not self.held and self._injected():
+            return V.TALK                             # awake, and he answers
         return self.vm.default_verb(target[0], target[1], self.held)
+
+    def _injected(self):
+        """Chapter 2: Chapkin has had the syringe and answers questions."""
+        return self.chapter == 2 and self.vm.get(0x2A00 | CHAPKIN) == 3
 
     def _tired(self):
         """The port's own (chapter 2): the bed in your hotel room is there to be used, not looked
@@ -1402,6 +1409,8 @@ class Engine(Hooks):
             self.subject = (V.ITEM, held)             # @0x0765: <1ffc> names the item ("doesn't want the …")
         self.talk_with = self.vm.talking = None
         lit = self.vm.cur_byte(MATCH_BURNING) & 1
+        if verb == V.USE and (kind, n) == (V.LINK, HOTEL_BED) and self._tired():
+            self.verb_mode = None                     # you wake to the smart pointer, not still to USE
         self.vm.act(verb, kind, n, held)
         if self.mode == "inventory" and not lit and self.vm.cur_byte(MATCH_BURNING) & 1:
             self.mode = None                          # a match struck: the room, by its light
@@ -1812,7 +1821,10 @@ class Engine(Hooks):
         of its choices (the one in use marked)."""
         o = self.options
         items = [("Display\t" + ("Full screen" if o["fullscreen"] else "Windowed"), True, self._display_menu),
+                 ("Resolution\t%d x %d" % self.screen_size, False, self._graphics_menu)   # all of it
+                 if o["ratio"] == "wide" and o["fullscreen"] else
                  ("Resolution\t" + self._resolution_label(o["scale"]), True, self._resolution_menu),
+                 ("Ratio\t" + ("Widescreen" if o["ratio"] == "wide" else "Normal"), True, self._ratio_menu),
                  ("Mode\t" + o["graphics"].capitalize(), True, self._mode_menu),
                  ("Background\t" + o["background"].capitalize(), True, self._background_menu)]
         from .remaster import have_patches
@@ -1896,6 +1908,17 @@ class Engine(Hooks):
     def _mode_menu(self):
         self._choice("Mode", [("Classic", "classic"), ("Enhanced (default)", "enhanced")],
                      "graphics")
+
+    def _ratio_menu(self):
+        """Widescreen: stretched to the screen's shape. Normal: the picture's own, 16:10."""
+        self._choice("Ratio", [("Widescreen (default)", "wide"), ("Normal", "normal")],
+                     "ratio")
+
+    def wide_window(self):
+        """Widescreen in a window: as high as the size chosen, in the screen's shape."""
+        w, h = self.screen_size
+        high = SCREEN_H * self.scale()
+        return max(SCREEN_W, min(round(high * w / h), w - 16)), high
 
     def _background_menu(self):
         self._choice("Background", [("Black (default)", "black"), ("Textured", "textured")],
@@ -2120,8 +2143,14 @@ class Engine(Hooks):
             return
         # The reply chosen is not shown again (as in the original): only the answer follows.
         self.choice_scroll = 0
+        room, here, asked = self.vm.room, self._present(), self.talk_with
         self.vm.choose(entry)
         self._settle()
+        # The port's own: the script ends the talk with the injected Chapkin after each answer.
+        # Ask on at once, so that his portrait stays until you leave (or he can't, or someone comes).
+        if asked == CHAPKIN and self._injected() and not self.vm.choices() and \
+                (self.vm.room, self._present()) == (room, here):
+            self.do(V.TALK, V.CHR, CHAPKIN)
 
     # ---- layout of the overlays, in 320x200 coordinates ----
     def hiding(self):
@@ -2758,6 +2787,31 @@ def _rect(buf, x1, y1, x2, y2, c):
                 buf[y * SCREEN_W + x] = c
 
 
+class View(list):
+    """Where the picture is: [zoom, left, top]. `shown`: the size it is stretched to
+    (Ratio > Widescreen), else None."""
+    shown = None
+
+
+def stretch_scale(w, h):
+    """The whole zoom a picture stretched to w x h is drawn at first: enough for its height, one
+    more if that makes the width come out even. So its height is only ever made smaller, and at
+    1920, 2560 and 3840 wide (16:9) its width needs no scaling at all: text stays sharp."""
+    k = max(1, (h + SCREEN_H - 1) // SCREEN_H)
+    return k + 1 if w == SCREEN_W * (k + 1) else k
+
+
+def mouse_at(view, pos):
+    """The place in the 320 x 200 picture of a point of the window."""
+    k, ox, oy = view
+    shown = getattr(view, "shown", None)
+    if shown:
+        x, y = pos[0] * SCREEN_W // shown[0], pos[1] * SCREEN_H // shown[1]
+    else:
+        x, y = (pos[0] - ox) // k, (pos[1] - oy) // k
+    return min(SCREEN_W - 1, max(0, x)), min(SCREEN_H - 1, max(0, y))
+
+
 def make_backdrop(game, w, h):
     """What fills the screen around the picture in full screen: TAB.SCR's faces (Lenin, Marx,
     Engels in muted blue-green, above the panel; every release has it), scaled to cover the
@@ -2887,9 +2941,7 @@ def welcome_choice(eng, display, window, present_image, view, ctrl_r=None):
                     ctrl_r()
                 continue
             if ev.type == pygame.MOUSEMOTION:
-                k, ox, oy = view
-                mouse = (min(SCREEN_W - 1, max(0, (ev.pos[0] - ox) // k)),
-                         min(SCREEN_H - 1, max(0, (ev.pos[1] - oy) // k)))
+                mouse = mouse_at(view, ev.pos)
             done = ev.type == pygame.KEYDOWN and ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER,
                                                              pygame.K_SPACE, pygame.K_ESCAPE)
             if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and mouse:
@@ -2976,27 +3028,34 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
     pygame.init()
     display = Display(eng.game, animate=not screenshot)
 
-    view = [SCALE, 0, 0]          # whole-number zoom, then the picture's top-left in the window
+    view = View([SCALE, 0, 0])    # whole-number zoom, then the picture's top-left in the window
     backdrop = [None]
 
     def fit(window):
         """The picture at the chosen size, centred (smaller only if the screen cannot hold it);
-        full screen fills the rest with the backdrop."""
+        full screen fills the rest with the backdrop. Widescreen: a picture to draw on in the
+        window's place, which present_image stretches over all of it. Returns what to draw on."""
         w, h = window.get_size()
+        view.shown = None
+        if eng.options["ratio"] == "wide":
+            backdrop[0], view.shown = None, (w, h)
+            view[:] = [stretch_scale(w, h), 0, 0]
+            return pygame.Surface((SCREEN_W * view[0], SCREEN_H * view[0])).convert()
         k = max(1, min(eng.scale(), w // SCREEN_W, h // SCREEN_H))
         view[:] = [k, (w - SCREEN_W * k) // 2, (h - SCREEN_H * k) // 2]
         backdrop[0] = None
         if (view[1] or view[2]) and eng.options["background"] == "textured":
             backdrop[0] = make_backdrop(eng.game, w, h)
+        return window
 
     def open_window():
         if eng.options["fullscreen"]:
             win = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)   # the desktop's resolution
         else:
             k = eng.scale()
-            win = pygame.display.set_mode((SCREEN_W * k, SCREEN_H * k))
-        fit(win)
-        return win
+            wide = eng.options["ratio"] == "wide"
+            win = pygame.display.set_mode(eng.wide_window() if wide else (SCREEN_W * k, SCREEN_H * k))
+        return fit(win)
 
     fade = [None]                 # (start ms, True: in from black / False: out to black)
     rec = [None]                  # the recording running (Ctrl+R; kgb/record.py)
@@ -3047,6 +3106,8 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             rec[0].frame(window.subsurface((ox, oy) + size))
             r = max(3, 3 * k)                         # a red dot while recording (not recorded)
             pygame.draw.circle(window, (220, 30, 30), (ox + size[0] - 2 * r, oy + 2 * r), r)
+        if view.shown:
+            pygame.transform.smoothscale(window, view.shown, pygame.display.get_surface())
         pygame.display.flip()
 
     def toggle_recording():
@@ -3159,9 +3220,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             if ev.type == pygame.QUIT:
                 running = False
             elif ev.type == pygame.MOUSEMOTION:
-                k, ox, oy = view
-                mouse = (min(SCREEN_W - 1, max(0, (ev.pos[0] - ox) // k)),
-                         min(SCREEN_H - 1, max(0, (ev.pos[1] - oy) // k)))
+                mouse = mouse_at(view, ev.pos)
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
                 eng.click(*mouse)
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 3:

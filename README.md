@@ -141,8 +141,9 @@ recorded). For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts t
 
 **Settings:** save, load and delete (any number of saves, each with a picture of the room), Game settings
 (warnings, hints, release), Graphics (window or full screen; size from 960x600 up to what your screen
-holds, or Automatic: the largest for Enhanced, 960x600 for Classic; Classic or Enhanced; black or textured background), music, backtrack (when the game offers
-it), restart the chapter, a new game, quit. They are kept in `saves/options.json`.
+holds, or Automatic: the largest for Enhanced, 960x600 for Classic; ratio: widescreen, the
+default, stretched to fill the screen, or normal; Classic or Enhanced; black or textured background), music, backtrack (when
+the game offers it), restart the chapter, a new game, quit. They are kept in `saves/options.json`.
 
 **The port's own additions**, each optional:
 

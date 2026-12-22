@@ -557,6 +557,80 @@ class Conversations(unittest.TestCase):
         eng.vm.set(0x2A00 | 4, 3)
         self.assertEqual(eng.default_verb((V.CHR, 4)), V.INSPECT)
 
+    def test_chapkin_questioned_until_you_leave(self):
+        """Chapter 2: the talk with the injected Chapkin goes on after each answer (his portrait
+        stays), until you leave it or the drug has run its course."""
+        from kgb import vm as V
+        eng = self.engine(2, 2)
+        vm = eng.vm
+        vm.data[vm.record(1, 15) + V.CHR_ROOM] = 2
+        vm.set(0x2A00 | 15, 3)
+        eng.messages.clear()
+
+        def ask():
+            while eng.choice_list()[1][0][2]:                    # "You say"
+                eng.choose(*eng.choice_list()[1][0][::2])
+            eng.choose(*eng.choice_list()[1][0][::2])
+            self.assertTrue(all(m.speaker == 15 for m in eng.messages), eng.messages)
+            eng.messages.clear()
+
+        eng.do(V.TALK, V.CHR, 15)
+        ask()
+        self.assertTrue(vm.choices())
+        self.assertEqual(eng.talking_to(), 15)
+        self.assertTrue(eng.back())                              # Esc: out of the talk
+        self.assertFalse(vm.choices())
+        self.assertIsNone(eng.talk_with)
+        eng.do(V.TALK, V.CHR, 15)
+        for _ in range(40):
+            if not vm.choices():
+                break
+            ask()
+        self.assertFalse(vm.choices())                           # it ends by itself
+        self.assertIsNone(eng.talk_with)
+
+    def test_waking_from_the_bed_drops_the_use_pointer(self):
+        """Chapter 2: the bed used with the pointer set to USE puts you to sleep; you wake with
+        the smart pointer, so that Chapkin's body is looked at. Any other bed leaves it."""
+        from kgb import vm as V
+        eng = self.engine(2, 1)
+        eng.vm.mark_said(0xC000 | 1731)
+        eng.messages.clear()
+        eng.verb_mode = V.USE
+        eng.do(V.USE, V.LINK, 37)
+        self.assertEqual(eng.verb_mode, V.USE)
+        eng.messages.clear()
+        eng.do(V.USE, V.LINK, 22)
+        self.assertIsNone(eng.verb_mode)
+        eng.vm.set(0x2A00 | 15, 1)
+        self.assertEqual(eng.default_verb((V.CHR, 15)), V.INSPECT)
+
+    def test_the_quit_box_shrinks_and_layers_are_kept(self):
+        """Enhanced, big resolutions: "Press Esc again to quit." by the menus' steps; the picture
+        made of a menu is used again while nothing in it changes."""
+        import pygame
+        from kgb.display import Display, letter_px
+        pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng = self.engine(1, 44)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        d = Display(eng.game, animate=True)
+        eng.quit_prompt = 10 ** 6
+        for k in (4, 8):
+            d.hires_k = k
+            d.compose(eng, None, 1000)
+            layers = [op[0] for op in d._ops if op[5] == "layer"]
+            self.assertEqual([part["px"] for part in layers], [] if k == 4 else [letter_px(8)])
+        window = pygame.Surface((320 * 8, 200 * 8))
+        made = []
+        for now in (1000, 1016):
+            d.compose(eng, None, now)
+            d._draw_text(window, d._ops, 8, 0, 0, 255)
+            made += [op[0]["image"][0] for op in d._ops if op[5] == "layer"]
+        self.assertEqual(len(made), 2)
+        self.assertIs(made[0], made[1])
+
     def test_the_bed_is_for_sleeping_when_tired(self):
         """Chapter 2: a click on the bed in your hotel room uses it when that puts you to sleep
         (the spy-hole found, Chapkin not come yet), and looks at it at any other time."""
@@ -1914,8 +1988,11 @@ class SettingsMenu(unittest.TestCase):
         self.pick("Graphics")
         self.assertEqual(eng.menu[0], "Graphics")
         from kgb.remaster import have_patches
+        self.assertEqual(self.texts()[1:3], ["Resolution\t1920 x 1080", "Ratio\tWidescreen"])
+        self.pick("Ratio")
+        self.pick("Normal")
         self.assertEqual(self.texts(), ["Display\tFull screen", "Resolution\tAutomatic (1600 x 1000)",
-                                       "Mode\tEnhanced", "Background\tBlack"] +
+                                       "Ratio\tNormal", "Mode\tEnhanced", "Background\tBlack"] +
                          (["Redrawn pictures\tOn"] if have_patches() else []))   # none in a clone
         self.pick("Display")
         self.assertEqual(self.texts(), ["Windowed", "\x01Full screen"])
@@ -1947,6 +2024,43 @@ class SettingsMenu(unittest.TestCase):
         self.assertEqual(eng.menu[0], "Settings")                # up a level
         eng.back()
         self.assertIsNone(eng.menu)
+
+    def test_widescreen_stretches_to_the_screen(self):
+        """Ratio > Widescreen: the whole screen in full screen, the screen's shape in a window;
+        a click lands on the same thing."""
+        from kgb.engine import View, load_options, mouse_at, stretch_scale
+        eng = self.eng
+        eng.screen_size = (2560, 1440)
+        eng.settings_menu()
+        self.pick("Graphics")
+        self.assertEqual(eng.options["ratio"], "wide")           # the default
+        self.pick("Ratio")
+        self.pick("Normal")
+        self.pick("Ratio")
+        self.assertEqual(self.texts(), ["Widescreen (default)", "\x01Normal"])
+        eng.options_changed = False
+        self.pick("Widescreen")
+        self.assertTrue(eng.options_changed)
+        self.assertEqual(self.texts()[1:3], ["Resolution\t2560 x 1440", "Ratio\tWidescreen"])
+        self.pick("Resolution")                                  # nothing to choose: it fills it
+        self.assertEqual(eng.menu[0], "Graphics")
+        self.assertEqual(load_options()["ratio"], "wide")
+        self.pick("Display")
+        self.pick("Windowed")
+        self.assertTrue(self.texts()[1].startswith("Resolution\tAutomatic"))
+        w, h = eng.wide_window()
+        self.assertEqual(h, 200 * eng.scale())
+        self.assertAlmostEqual(w / h, 2560 / 1440, places=2)
+        for size, k in (((1920, 1080), 6), ((2560, 1440), 8), ((3840, 2160), 12), ((1280, 800), 4),
+                        ((3440, 1440), 8), ((1366, 768), 4)):
+            self.assertEqual(stretch_scale(*size), k, size)
+            view = View([k, 0, 0])
+            view.shown = size
+            for x, y in ((0, 0), (205, 95), (319, 199)):         # the middle of a game pixel
+                at = int((x + .5) * size[0] / 320), int((y + .5) * size[1] / 200)
+                self.assertEqual(mouse_at(view, at), (x, y))
+        self.assertEqual(mouse_at([3, 10, 20], (10 + 3 * 7, 20 + 3 * 9)), (7, 9))
+        self.assertEqual(mouse_at([3, 10, 20], (0, 5000)), (0, 199))
 
     def test_music_enhanced_original_midi_or_off(self):
         from kgb import vm as V
