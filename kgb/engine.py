@@ -141,6 +141,8 @@ PLAYER = 0x29                      # Rukov's character number
 STREETS = 12                       # chapter 1: rooms 1-12 are Kursk Street and its side streets
 MICROPHONE = 28                     # chapter 2's microphone, and the lines that break it (L5bb9)
 MIC_BROKEN = (2796, 2798)
+CAMERA, WAREHOUSE = 26, 28        # chapter 2: the camera, and the street outside the warehouse
+WAREHOUSE_KEYPAD, WAREHOUSE_BUZZER = 134, 135
 CHAPKIN, CHAPKIN_AT_PARK = 15, 350  # chapter 2: Chapkin's first line at Ladoga Park
 CHAPKIN_SEEN = "A figure emerges, resembling Chapkin from his photographs at Department 7."
 GUARD, GUARD_GREETING = 10, 297     # chapter 2: the corridor guard, and Agabekov's line he borrows
@@ -1157,27 +1159,27 @@ class Engine(Hooks):
         link zones only while the link has this room at one of its ends (KGBPRG 0x0681: the car
         outside the KGB building, chapter 2, is link 46 only while the script parks it there)."""
         here = self._present()
-        hits = []
+        camera = self._camera_at_warehouse()
         for z in self.room.zones:
             if not z.contains(x, y):
                 continue
             ch = z.character
             if ch is not None:
-                if self._standing(z, here):
-                    hits.append(z)
+                if not camera and self._standing(z, here):
+                    return z
             elif z.link is None or self._link_here(z.link):
-                hits.append(z)
-        if not hits:
-            return None
-        if self.held and hits[0].character:
-            # The port's own: with an item in hand, a small object behind a character takes the
-            # click (chapter 2: the camera on the warehouse keypad, which Romeo's contact
-            # stands in front of; only a 3-pixel strip of it was left to click).
-            area = lambda z: (z.x2 - z.x1) * (z.y2 - z.y1)
-            small = [z for z in hits[1:] if z.link is not None and 4 * area(z) <= area(hits[0])]
-            if small:
-                return small[0]
-        return hits[0]
+                if camera and z.link == WAREHOUSE_BUZZER:
+                    return next((q for q in self.room.zones if q.link == WAREHOUSE_KEYPAD), z)
+                return z
+        return None
+
+    def _camera_at_warehouse(self):
+        """The port's own (chapter 2): with the camera in hand outside the warehouse, Romeo's
+        contact takes no clicks (he stands in front of the keypad, and the camera was offered
+        to him), and the buzzer beside the keypad counts as the keypad: the camera is used on
+        it to read the code he types (L8c9f)."""
+        return self.chapter == 2 and self.held == CAMERA and self.room.number == WAREHOUSE \
+            and self.name(V.ITEM, CAMERA) == "the camera"
 
     def _link_here(self, link):
         try:

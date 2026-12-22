@@ -285,6 +285,18 @@ class Display:
                 self._glows.append((mask, warm))
         return self._glows
 
+    def hiding_sign(self, out, eng):
+        """You are hidden: a sign over the place (SPRITES frame 21), also while people come
+        and go in the room."""
+        if eng.mode or not eng.hiding():
+            return
+        from .engine import HIDING_FRAME
+        if len(eng.cursors) > HIDING_FRAME:
+            sign = self.sprite(eng, eng.cursors, HIDING_FRAME)
+            at = eng.hiding_spot(*sign.get_size())
+            if at:
+                out.blit(sign, at)
+
     def match_glow(self, out, eng, now=None):
         """A burning match in a dark room (Enhanced graphics): the room as lit shows in a pool
         around the flame, warm at its heart and flickering; outside it the room stays as dim as
@@ -394,6 +406,7 @@ class Display:
         """The frame at time `now` (ms; None for a still: effects are not played), with the
         port's notices over it."""
         self._clock_now = now
+        self._prev_ops = self.__dict__.get("_ops") or []   # the last frame's text (the unroll)
         self._ops, self._cursor_layer = [], None
         self._underlays, self._shades, self._frame, self._glow = [], [], None, None
         self._row_layer = None                     # the blind's new rows, redrawn (_under_unroll)
@@ -404,7 +417,11 @@ class Display:
             self._cursor_layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
         # Enhanced: the red line in the black strip gets a block shadow (status_line).
         self._shadow = eng.options.get("graphics") == "enhanced"
-        out = self.saves_screen(eng, mouse) if eng.saves_view else self._compose(eng, mouse, now)
+        if eng.saves_view:
+            out = self.saves_screen(eng, mouse)
+            self._last = out.copy()                   # a game loaded from it rolls down over it
+        else:
+            out = self._compose(eng, mouse, now)
         if now is not None:
             self._prev_rm = self._rm_snapshot()       # for a mesh from this frame to the next
         if now is not None and now < eng.quit_prompt:
@@ -1124,6 +1141,8 @@ class Display:
                         self._under_scene(eng, scene)
             self._under_panel(eng)
             self._slot(out, eng)
+            if eff.kind in ("in", "out", "swap"):    # someone comes or goes: you stay hidden
+                self.hiding_sign(out, eng)
             if eff.kind == "take":
                 self._take_rect(out, eff, now - eff.start)
         elif self._zoom:
@@ -1138,13 +1157,7 @@ class Display:
                 self._under_inventory(eng, out)
             self._under_panel(eng)
             self.match_glow(out, eng, now)
-            if not eng.mode and eng.hiding():         # you are hidden: a sign over the place
-                from .engine import HIDING_FRAME
-                if len(eng.cursors) > HIDING_FRAME:
-                    sign = self.sprite(eng, eng.cursors, HIDING_FRAME)
-                    at = eng.hiding_spot(*sign.get_size())
-                    if at:
-                        out.blit(sign, at)
+            self.hiding_sign(out, eng)
             if self._key and not (eng.messages and self._portrait_key(eng, eng.messages[0])):
                 self.portrait_screen(out, eng, self._key[0], name=self._key[2])   # replies or narration
             if eng.messages:
@@ -1519,6 +1532,7 @@ class Display:
             if "old" not in e.cache:
                 old = self._last.copy() if self._last is not None else pygame.Surface((SCREEN_W, SCREEN_H))
                 e.cache["old"] = old
+                e.cache["old_ops"] = list(self.__dict__.get("_prev_ops") or [])
                 e.cache["new"] = self.rgb(eng, eng.screen_for(e.to))
             n = min(VIEW_H, int(VIEW_H * t / e.duration))
             rows = [None] * VIEW_H                    # screen row -> row of the new picture
@@ -1533,10 +1547,19 @@ class Display:
                         if 0 <= y < VIEW_H:
                             rows[y] = y
             out, new = e.cache["old"].copy(), e.cache["new"]
+            out.blit(new, (0, VIEW_H), (0, VIEW_H, SCREEN_W, SCREEN_H - VIEW_H))   # the panel
             for y, src in enumerate(rows):
                 if src is not None:
                     out.blit(new, (0, y), (0, src, SCREEN_W, 1))
             self._fx_rows = rows                      # (for the tests)
+            # Enhanced: the old screen's text, drawn at screen size (the load screen's names
+            # and buttons), stays on the old screen until the blind reaches it; else its boxes
+            # stood there empty.
+            for op in e.cache.get("old_ops", ()):
+                top, h = op[3], op[0].h - 1                 # the letters' height
+                if top + h <= VIEW_H + 1 and \
+                        all(rows[y] is None for y in range(max(0, top - 1), min(VIEW_H, top + h + 1))):
+                    self._ops.append(op)
             if self.__dict__.get("_rm_active"):       # see _under_unroll
                 e.cache.setdefault("rm_old", self.__dict__.get("_prev_rm"))
                 self._fx_unroll = (e, rows)

@@ -504,8 +504,8 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.messages[2].speaker, 15)
 
     def test_the_camera_reaches_the_keypad(self):
-        """Chapter 2, the warehouse: with the camera in hand, the keypad behind Romeo's contact
-        takes the click, and photographing it shows the code; empty-handed he is talked to."""
+        """Chapter 2, the warehouse: with the camera in hand, Romeo's contact takes no clicks,
+        the keypad and the buzzer beside it both read the code; empty-handed he is talked to."""
         from kgb import vm as V
         eng = self.engine(2, 28)
         vm = eng.vm
@@ -516,8 +516,9 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.target_at(166, 74), (V.CHR, 5))
         eng.hold(26)
         self.assertEqual(eng.target_at(166, 74), (V.LINK, 134))
-        self.assertEqual(eng.target_at(157, 110), (V.CHR, 5))  # below the keypad: still him
-        eng.click(166, 74)
+        self.assertEqual(eng.target_at(157, 66), (V.LINK, 134))  # the buzzer: the keypad
+        self.assertNotEqual(eng.target_at(157, 110), (V.CHR, 5))  # never him
+        eng.click(157, 66)
         self.assertIn("14C9A", str(eng.messages[0]))
 
     def test_a_link_counts_only_in_its_rooms(self):
@@ -674,6 +675,18 @@ class Conversations(unittest.TestCase):
         shown = [(i, j) for i in range(sign.get_width()) for j in range(sign.get_height())
                  if sign.get_at((i, j)).a]
         self.assertTrue(shown)
+        self.assertTrue(all(frame.get_at((x + i, y + j)) == sign.get_at((i, j)) for i, j in shown))
+        here = eng.vm.characters_in(8)
+        who = next(c for c in range(2, eng.vm.count(1)) if c not in here and eng.vm.field(1, c, 12, True))
+        eng.vm.data[eng.vm.record(1, who) + V.CHR_ROOM] = 8      # someone comes in: still hidden
+        eng.tail_effects.clear()
+        eng._observe()
+        eng.tail_effects += eng._effects
+        eng._effects = []
+        eff = eng.playing(2000)
+        self.assertIsNotNone(eff)
+        self.assertEqual(eff.kind, "in")
+        frame = d.compose(eng, None, eff.start + eff.duration // 2)
         self.assertTrue(all(frame.get_at((x + i, y + j)) == sign.get_at((i, j)) for i, j in shown))
         self._arrive(eng, 9)                                     # somewhere else: no sign
         self.assertEqual(eng.hiding(), 0)
@@ -1143,6 +1156,44 @@ class Conversations(unittest.TestCase):
                          [m.line for m in eng.journal if m.line])
         self.assertTrue(other.journal[-1].resumable)             # the game as loaded
         self.assertFalse(any(m.resumable for m in other.journal.moments[:-1]))
+
+    def test_a_loaded_game_rolls_down_over_the_load_screen(self):
+        """The blind comes down over the list of saves as it was shown, its text drawn at
+        screen size (Enhanced) kept on the part not yet covered, the panel there at once;
+        it rolled down over an older frame (the settings menu) whose text was gone."""
+        import kgb.engine as E
+        import pygame
+        from kgb.display import Display
+        pygame.init()
+        pygame.display.set_mode((320, 200))
+        eng = self.engine(1, 37)
+        eng.tail_effects.clear()
+        eng.options["graphics"] = "enhanced"
+        d = Display(eng.game, animate=False)
+        eng.display, d.hires_k = d, 3
+        with tempfile.TemporaryDirectory() as tmp:
+            old, E.SAVE_DIR = E.SAVE_DIR, tmp
+            try:
+                eng.save_game(1)
+                eng._open_saves("load")
+                shown = d.compose(eng, (5, 5), 1000)
+                names = [op[1] for op in d._ops]
+                self.assertTrue(names)
+                eng.saves_view = None
+                eng.load_game(1)
+            finally:
+                E.SAVE_DIR = old
+        d.compose(eng, (5, 5), 1016)
+        eff = eng.playing(1016)
+        self.assertEqual(eff.kind, "unroll")
+        old_pic = eff.cache["old"]
+        self.assertTrue(all(old_pic.get_at((x, y)) == shown.get_at((x, y))
+                            for x in range(0, 320, 7) for y in range(0, 149, 7)))
+        d.compose(eng, (5, 5), eff.start + eff.duration // 3)
+        self.assertTrue(any(op[1] in names for op in d._ops))    # the lower saves' text
+        out = d.compose(eng, (5, 5), eff.start + eff.duration // 3)
+        new = d.rgb(eng, eng.screen_for(eff.to))
+        self.assertEqual(out.get_at((100, 180)), new.get_at((100, 180)))   # the panel
 
     def test_chapter_cheat_needs_c_held(self):
         import pygame
