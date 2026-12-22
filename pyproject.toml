@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kgb-enhanced"
-version = "0.1.4"
+version = "0.1.5"
 description = "A clean-room Python port with upscaled graphics, which supports a classic mode."
 requires-python = ">=3.8"
 license = {text = "MIT"}

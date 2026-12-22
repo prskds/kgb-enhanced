@@ -5,7 +5,7 @@ Standard library only. You must supply your own copy of the original game files.
 import os
 import sys
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 # The folder the game works from: game copies, saves/ and remaster/ are found here. The project
 # folder when run from source; the executable's folder when built (PyInstaller sets sys.frozen).
