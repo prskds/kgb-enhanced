@@ -48,10 +48,15 @@ jobs:
       - run: python tools/release/build.py --android
       - working-directory: dist/android
         run: |
-          buildozer android debug > build.log 2>&1 || { grep -n -i "error" build.log | tail -n 40; tail -n 120 build.log; exit 1; }
+          buildozer android debug > build.log 2>&1 || { grep -v "#  *[A-Za-z0-9_]* = " build.log | tail -n 250 | cut -c1-1500; exit 1; }
           VERSION=$(python -c "import sys; sys.path.insert(0, '../..'); import kgb; print(kgb.__version__)")
           mv bin/*.apk "KGB-enhanced-$VERSION-android.apk"
           ls -l *.apk
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-log
+          path: dist/android/build.log
       - uses: actions/upload-artifact@v4
         with:
           name: android
