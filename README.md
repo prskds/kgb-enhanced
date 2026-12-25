@@ -68,11 +68,16 @@ left) > Graphics.
 
 If you have the older version with its separate redrawn-pictures download, you only need this one now.
 
-### Android (being prepared)
+### Android (test version)
 
-A version for 64-bit phones with Android 7 or later is on its way: the program is ready for it, but it hasn't been
-built or tried on a phone yet. You will choose your game's folder at the first start; tap to click, hold for a right
-click, drag to move the pointer or scroll a list, and the back button is Esc.
+For 64-bit phones with Android 7 or later; new, and not played through yet. It is with the test release on the same
+[Releases page](https://github.com/prskds/kgb-enhanced/releases), named `...-android.apk`.
+
+1. Put your unzipped game folder on the phone.
+2. Open the `.apk` on the phone and allow the install.
+3. At the first start, choose your game's folder. It is copied into the app.
+
+Tap to click, hold for a right click, drag to move the pointer or scroll a list; the back button is Esc.
 
 ### From the source code (any system with Python)
 
