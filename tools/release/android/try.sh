@@ -19,8 +19,12 @@ PY
 )
     echo "tap '$1': $XY" | tee -a try/taps.txt
     [ -n "$XY" ] || return 1
-    adb shell input tap $XY
-    sleep 5
+    case "$2" in                                 # the picker may ignore a tap that takes no time
+        tap) adb shell input tap $XY ;;
+        keys) adb shell input tap $XY; adb shell input keyevent KEYCODE_ENTER ;;
+        *) adb shell input swipe $XY $XY ${2:-120} ;;
+    esac
+    sleep 4
 }
 adb shell getprop ro.product.cpu.abilist | tee try/abis.txt
 adb install apk/*.apk 2>&1 | tee try/install.txt
@@ -37,9 +41,10 @@ done
 adb shell input tap 1100 500                     # the first screen: opens the folder picker
 sleep 8
 shot picker
-for i in 1 2 3; do
-    tap Download
-    tap KGBTEST && break
+for how in 120 60 250 tap keys; do
+    tap Download $how
+    shot picker_$how
+    tap KGBTEST $how && break
 done
 shot picker_folder
 tap "Use this folder"
