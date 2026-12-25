@@ -1,7 +1,7 @@
 # Redrawn pictures: the tools
 
 These tools make the patches in [`remaster/`](../../remaster), which the game uses for
-**Enhanced** graphics with **Redrawn pictures** on. No picture is stored anywhere in the repo.
+**Enhanced** graphics with **Sharper pictures** on. No picture is stored anywhere in the repo.
 Each patch holds only the difference between a redrawn picture and the original enlarged four
 times, filed under a fingerprint of the original. It's useless without a copy of the game
 (the format is described at the top of [`kgb/remaster.py`](../../kgb/remaster.py)).

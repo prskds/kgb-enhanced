@@ -888,6 +888,25 @@ class Conversations(unittest.TestCase):
                  if sign.get_at((i, j)).a]
         self.assertTrue(shown)
         self.assertTrue(all(frame.get_at((x + i, y + j)) == sign.get_at((i, j)) for i, j in shown))
+        big = pygame.Surface((104, 100), pygame.SRCALPHA)        # with a redrawn sign: that one
+        big.fill((9, 8, 7, 255))                                 # alone, the original's left off
+        new = Display(eng.game, animate=False)
+        new.hires_k, was = 4, eng.options.get("graphics")
+        eng.options["graphics"] = "redrawn"
+        new._look(True)
+        rm = new._patches()
+        real = rm.hires
+        rm.hires = lambda s, *a, **k: big if s.get_size() == sign.get_size() else real(s, *a, **k)
+        if new._remaster_on(eng):
+            seen = []
+            for now in (1000, 1100):
+                bare = new.compose(eng, None, now)
+                seen.append([u for u in new._underlays if u[1] is big])
+            self.assertEqual([len(s) for s in seen], [1, 1])
+            self.assertEqual(seen[0][0][2], (x, y))
+            self.assertIs(seen[0][0][0], seen[1][0][0])          # kept, not made for every frame
+            self.assertFalse(all(bare.get_at((x + i, y + j)) == sign.get_at((i, j)) for i, j in shown))
+        eng.options["graphics"] = was
         here = eng.vm.characters_in(8)
         who = next(c for c in range(2, eng.vm.count(1)) if c not in here and eng.vm.field(1, c, 12, True))
         eng.vm.data[eng.vm.record(1, who) + V.CHR_ROOM] = 8      # someone comes in: still hidden
@@ -1972,6 +1991,89 @@ class SettingsMenu(unittest.TestCase):
         k = next(i for i, t in enumerate(self.texts()) if t.startswith(text))
         self.eng.choose(k, self.eng.menu[1][k][1])
 
+    def test_only_the_pointer_is_drawn_when_only_it_moved(self):
+        """The frame before with the pointer put elsewhere is the whole frame, pixel for pixel;
+        the pointer lands on the mouse's own screen pixel."""
+        import pygame
+        from kgb.display import Display
+        from kgb.engine import View, mouse_at, mouse_fine
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        d, k = Display(self.eng.game), 5
+        self.eng.options["graphics"] = "enhanced"
+        d.hires_k, d.soft = k, True
+
+        def whole(at, now):
+            d.pointer_fine = mouse_fine([k, 0, 0], at)
+            frame = d.compose(self.eng, mouse_at([k, 0, 0], at), now)
+            window = pygame.transform.scale(frame, (320 * k, 200 * k)).convert(24)
+            d.draw_remaster(window, frame, k, 0, 0)
+            d.draw_hires(window, k, 0, 0)
+            return frame, window
+        frame, window = whole((400, 300), 5000)
+        key = d.picture_key(frame, window, k, 0, 0, 1.0)
+        self.assertIsNotNone(key)
+        beneath = d._beneath
+        frame, wanted = whole((413, 307), 5016)
+        self.assertEqual(d.picture_key(frame, window, k, 0, 0, 1.0), key)
+        d._beneath = beneath
+        d.move_pointer(window, k, 0, 0)
+        self.assertEqual(pygame.image.tobytes(window, "RGB"), pygame.image.tobytes(wanted, "RGB"))
+        self.assertIsNone(d.picture_key(frame, window, k, 0, 0, 0.5))    # fading: always whole
+        view = View([8, 0, 0])
+        view.shown = (2560, 1440)
+        for at in ((0, 0), (1234, 777), (2559, 1439)):
+            x, y = (a * 8 + b for a, b in zip(mouse_at(view, at), mouse_fine(view, at)))
+            self.assertEqual((x, y), (at[0], at[1] * 1600 // 1440))
+
+    def test_a_chapter_darkens_into_the_next(self):
+        """The opening waits, black, until the last picture has faded out over it."""
+        from kgb.display import Display
+        import pygame
+        from kgb.smooth import LEAVE_MS
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        d = Display(self.eng.game)
+        self.eng.options["graphics"] = "enhanced"
+        d.hires_k, d.soft = 3, True
+        window = pygame.Surface((960, 600))
+
+        def frame(now):
+            f = d.compose(self.eng, (10, 10), now)
+            d.keep_shown(window, 3, 0, 0)
+            d.draw_hires(window, 3, 0, 0)
+            return f
+        frame(1000)
+        self.eng.load_chapter(2)
+        intro = self.eng._queue()[0]
+        self.assertEqual(intro.kind, "intro")
+        frame(1100)
+        self.assertEqual(d._fade["ms"], LEAVE_MS)
+        for now in range(1300, 1300 + LEAVE_MS - 50, 16):      # (the first frame took long)
+            self.assertEqual(frame(now).get_at((160, 100))[:3], (0, 0, 0))
+            self.assertEqual(intro.start, now)
+        frame(1300 + LEAVE_MS)
+        self.assertIsNone(d._fade)
+
+    def test_ctrl_g_goes_round_the_graphics_modes(self):
+        """Each press: the next mode, saved, named in the corner; Redrawn only where it is."""
+        from unittest import mock
+        from kgb import engine
+        for have, order in ((True, ["redrawn", "classic", "enhanced"]), (False, ["classic", "enhanced"])):
+            self.eng.options["graphics"] = "enhanced"
+            with mock.patch("kgb.remaster.have_patches", lambda *a: have):
+                for i, look in enumerate(order):
+                    self.eng.next_look(1000 * i)
+                    self.assertEqual(self.eng.options["graphics"], look)
+                    self.assertEqual(self.eng.look_note, ("Graphics: " + look.capitalize(),
+                                                          1000 * i + engine.LOOK_NOTE_MS))
+        self.eng._graphics_menu()                     # open: the menu follows
+        with mock.patch("kgb.remaster.have_patches", lambda *a: True):
+            self.eng.next_look(0)
+        self.assertIn("Mode\tRedrawn", self.texts())
+
     def test_opens_from_the_panel_and_closes_on_a_click_outside(self):
         from kgb.engine import SETTINGS_BUTTON
         eng = self.eng
@@ -1993,7 +2095,7 @@ class SettingsMenu(unittest.TestCase):
         self.pick("Normal")
         self.assertEqual(self.texts(), ["Display\tFull screen", "Resolution\tAutomatic (1600 x 1000)",
                                        "Ratio\tNormal", "Mode\tEnhanced", "Background\tBlack"] +
-                         (["Redrawn pictures\tOn"] if have_patches() else []))   # none in a clone
+                         (["Sharper pictures\tOn"] if have_patches() else []))   # none in a clone
         self.pick("Display")
         self.assertEqual(self.texts(), ["Windowed", "\x01Full screen"])
         self.pick("Windowed")
@@ -2304,6 +2406,39 @@ class SettingsMenu(unittest.TestCase):
                 eng.click(*at)
                 self.assertIsNone(eng.square)
                 self.assertEqual(eng.verb_mode, None if n == SMART else n)
+
+    def test_the_item_in_hand_is_the_redrawn_one(self):
+        """At the pointer the item has the same picture as in the inventory; Classic keeps the
+        original's."""
+        import pygame
+        from kgb import vm as V
+        from kgb.display import Display, letter_px
+        if not pygame.display.get_init():
+            pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        eng, d = self.eng, Display(self.eng.game, animate=False)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng._effects.clear()
+        eng.square = None
+        eng.held = next(i for i in eng.vm.inventory() if eng.name(V.ITEM, i) == "the ID card")
+        self.addCleanup(setattr, eng, "held", None)
+        self.addCleanup(eng.options.update, graphics=eng.options.get("graphics"))
+        frame = eng.objects[eng.pointer((160, 80))[1]]
+        for k in (3, 7):
+            eng.options["graphics"], d.hires_k = "enhanced", k
+            d.compose(eng, (160, 80))
+            self.assertTrue(d._rm_active)
+            self.assertEqual(len(d._pointers), 1)
+            big = d._pointers[0][4]
+            self.assertIs(big, d._icon(eng, frame, letter_px(k)))
+            self.assertEqual(big.get_size(), (frame.w * letter_px(k), frame.h * letter_px(k)))
+            before = big.get_alpha()
+            d._draw_pointers(pygame.Surface((320 * k, 200 * k)), k, 0, 0, 100)
+            self.assertEqual(big.get_alpha(), before)            # a fade leaves the kept one alone
+            eng.options["graphics"] = "classic"
+            d.compose(eng, (160, 80))
+            self.assertFalse(any(p[4] for p in d._pointers))
 
     def test_the_take_box_and_items_are_smaller_at_big_resolutions(self):
         """The box of things found, about its middle, clicked where it is seen; the inventory's

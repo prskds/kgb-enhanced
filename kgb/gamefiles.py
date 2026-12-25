@@ -16,7 +16,7 @@ from .text import PhraseBook
 
 SCREEN_W, SCREEN_H = 320, 200
 
-from . import ROOT as PROJECT_DIR
+from . import HOME as PROJECT_DIR
 
 PROGRAMS = ("CSPPRG.EXE", "KGBPRG.EXE")   # Conspiracy first: it is the complete game
 

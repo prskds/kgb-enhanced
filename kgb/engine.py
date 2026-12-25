@@ -22,6 +22,7 @@ from . import vm as V
 from .gamefiles import BETA, GameDir
 from .pac import Pack, render_room
 from .script import Script
+from .smooth import enhanced
 from .state import LEAVE
 from .vm import Hooks, Machine
 from .warnings import Warnings
@@ -72,8 +73,8 @@ PORTRAITS = {
 }
 # Panel buttons (hit table DS 0x4, handler @0x03aa): settings (verb 32 on the room: the script's
 # menu), map, the middle slot (inventory / back to the room / put the item away), hourglass.
-from . import ROOT
-SAVE_DIR = os.path.join(ROOT, "saves")
+from . import ANDROID, HOME
+SAVE_DIR = os.path.join(HOME, "saves")
 # The port's settings (settings menu > Graphics): full screen or a window, the picture's size
 # (a whole multiple of 320 x 200) and the background around it. Only the original sharp pixels
 # for now (an upscaled set may come later).
@@ -88,8 +89,12 @@ DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "black", "graph
                    "welcomed": False}   # the first start's choice (look, music, help) is made
                                          # "enhanced" (stereo, doubled) or "original", or "mt32"
                                          # (shown as MIDI: the MT-32 tunes to a MIDI device)
+if ANDROID:                               # what a phone is fast enough for
+    DEFAULT_OPTIONS.update(ratio="normal", music="original")
 MUSIC_DEVICES = ("enhanced", "original", "mt32")
-GRAPHICS = ("classic", "enhanced")     # enhanced: the port's own improvements, built up bit by bit
+LOOK_NOTE_MS = 2000                    # how long Ctrl+G's note stays in the corner
+GRAPHICS = ("classic", "enhanced", "redrawn")   # enhanced: the port's own improvements, built up
+                                       # bit by bit; redrawn: those, with the pictures drawn anew
 BACKGROUNDS = ("black", "textured")    # around the picture: black, or TAB.SCR's faces (make_backdrop)
 RATIOS = ("normal", "wide")
 IN_USE = "\x01"                    # leads a menu line: the value in use (drawn as a mark)
@@ -110,7 +115,8 @@ def load_options():
     except (OSError, ValueError):
         pass
     o["scale"] = max(0, o["scale"])            # 0: Automatic (Engine.scale)
-    if o["graphics"] not in GRAPHICS:
+    from .remaster import REDRAWN_DIR, have_patches
+    if o["graphics"] not in GRAPHICS or o["graphics"] == "redrawn" and not have_patches(REDRAWN_DIR):
         o["graphics"] = DEFAULT_OPTIONS["graphics"]
     if o["background"] not in BACKGROUNDS:
         o["background"] = DEFAULT_OPTIONS["background"]
@@ -342,6 +348,7 @@ class Engine(Hooks):
         self._backtrack = None            # the game kept by cur[0x34] (see backtrack_point)
         self.saves_view = None            # the full-screen list of saved games, when open
         self.quit_prompt = 0              # until when (ms) "Press Esc again to quit" shows
+        self.look_note = None             # (text, until ms): the look just switched to (Ctrl+G)
         self.port_notice = None           # (title, text, until ms): e.g. where a recording went
         self.restart_with = None          # settings > Game settings: the copy to start again with
         self._wait_line = None            # the wait's own line ("You wait…"): the clock runs under it
@@ -1829,14 +1836,14 @@ class Engine(Hooks):
                  ("Background\t" + o["background"].capitalize(), True, self._background_menu)]
         from .remaster import have_patches
         if o["graphics"] == "enhanced" and have_patches():   # only with the patches here
-            items.append(("Redrawn pictures\t" + ("On" if o["remaster"] else "Off"), True,
+            items.append(("Sharper pictures\t" + ("On" if o["remaster"] else "Off"), True,
                           self._remaster_menu))
         self.menu = ("Graphics", items)
 
     def _remaster_menu(self):
         """Enhanced: the remaster's redrawn rooms, portraits and pictures (kgb/remaster.py),
         shown at 640x400 and up where the remaster/ folder has them."""
-        self._choice("Redrawn pictures", [("On", True), ("Off", False)], "remaster")
+        self._choice("Sharper pictures", [("On", True), ("Off", False)], "remaster")
 
     def copies(self):
         """[(folder relative to the project, edition)] of the game copies in the project."""
@@ -1906,8 +1913,29 @@ class Engine(Hooks):
         self.finished = True
 
     def _mode_menu(self):
-        self._choice("Mode", [("Classic", "classic"), ("Enhanced (default)", "enhanced")],
-                     "graphics")
+        """Redrawn is offered where its pictures are (the redrawn/ folder)."""
+        from .remaster import REDRAWN_DIR, have_patches
+        modes = [("Classic", "classic"), ("Enhanced (default)", "enhanced")]
+        if have_patches(REDRAWN_DIR):
+            modes.append(("Redrawn", "redrawn"))
+        self._choice("Mode", modes, "graphics")
+
+    def next_look(self, now):
+        """Ctrl+G: the next graphics mode (Classic, Enhanced, Redrawn where its pictures are),
+        kept as the setting, with its name in the corner for a moment."""
+        from .remaster import REDRAWN_DIR, have_patches
+        looks = [g for g in GRAPHICS if g != "redrawn" or have_patches(REDRAWN_DIR)]
+        before = self.scale()
+        look = looks[(looks.index(self.options["graphics"]) + 1) % len(looks)]
+        self.options["graphics"] = look
+        save_options(self.options)
+        if self.scale() != before:                    # Automatic: Classic is smaller
+            self.options_changed = True
+        if self.menu and self.menu[0] == "Graphics":  # open: it shows the new value
+            self._graphics_menu()
+        elif self.menu and self.menu[0] == "Mode":
+            self._mode_menu()
+        self.look_note = ("Graphics: " + look.capitalize(), now + LOOK_NOTE_MS)
 
     def _ratio_menu(self):
         """Widescreen: stretched to the screen's shape. Normal: the picture's own, 16:10."""
@@ -1937,7 +1965,7 @@ class Engine(Hooks):
         top = self.max_scale_for(self.options["fullscreen"])
         k = self.options["scale"]
         if not k:
-            k = top if self.options["graphics"] == "enhanced" else CLASSIC_SCALE
+            k = top if enhanced(self.options) else CLASSIC_SCALE
         return max(1, min(k, top))
 
     def _choice(self, title, options, key):
@@ -2745,16 +2773,21 @@ class Engine(Hooks):
         if self.mode:
             put(*self._shrunk(room_view, SCREEN_W, VIEW_H, SCREEN_W), x1, y1)
             return
-        f = self.ob(self.outfit_frame())
+        for f, x, y, centred in self.slot_pictures():
+            w, h, px = self._shrunk(f.pixels, f.w, f.h, f.stride)
+            put(w, h, px, x1 + x - (w // 2 if centred else 0), y1 + y - (h // 2 if centred else 0))
+
+    def slot_pictures(self):
+        """[(OB frame, x, y, centred)] what the slot shows of Rukov, from its corner (the redrawn
+        look draws the same from its own pictures)."""
+        f, out = self.ob(self.outfit_frame()), []
         if f:
-            put(*self._shrunk(f.pixels, f.w, f.h, f.stride), x1 + 4, y1 + 2)
+            out.append((f, 4, 2, False))
         for k, i in enumerate(self.vm.inventory()):
             g = self.ob(self.vm.get((0x7E << 8) | i))
-            if not g:
-                continue
-            w, h, px = self._shrunk(g.pixels, g.w, g.h, g.stride)
-            cx, cy = x1 + 0x15 + 6 * (k % 7), y1 + 0x1A - 4 * (k // 7)
-            put(w, h, px, cx - w // 2, cy - h // 2)
+            if g:
+                out.append((g, 0x15 + 6 * (k % 7), 0x1A - 4 * (k // 7), True))
+        return out
 
     def clock_text(self):
         day, hour, minute, _ = self.vm.clock
@@ -2812,6 +2845,18 @@ def mouse_at(view, pos):
     return min(SCREEN_W - 1, max(0, x)), min(SCREEN_H - 1, max(0, y))
 
 
+def mouse_fine(view, pos):
+    """Where in that place's pixel the point is, in pixels of the picture at its zoom."""
+    k, ox, oy = view
+    shown = getattr(view, "shown", None)
+    at = mouse_at(view, pos)
+    if shown:
+        x, y = pos[0] * SCREEN_W * k // shown[0], pos[1] * SCREEN_H * k // shown[1]
+    else:
+        x, y = pos[0] - ox, pos[1] - oy
+    return min(k - 1, max(0, x - at[0] * k)), min(k - 1, max(0, y - at[1] * k))
+
+
 def make_backdrop(game, w, h):
     """What fills the screen around the picture in full screen: TAB.SCR's faces (Lenin, Marx,
     Engels in muted blue-green, above the panel; every release has it), scaled to cover the
@@ -2847,6 +2892,15 @@ def snapshot(eng, path, mouse=(160, 100)):
     pygame.image.save(pygame.transform.scale(img, (SCREEN_W * SCALE, SCREEN_H * SCALE)), path)
 
 
+def _events():
+    """What happened since the last frame (on a phone: a finger as the mouse, kgb/phone.py)."""
+    import pygame
+    if ANDROID:
+        from .phone import events
+        return events()
+    return pygame.event.get()
+
+
 def play_opening(eng, display, window, present_image, ctrl_r=None):
     """Cryo's logo, Virgin's, the KGB title and the credits (kgb/title.py) before chapter 1. A
     click or a key fades the part on screen out quickly and goes on to the next; Esc fades out
@@ -2860,7 +2914,7 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
         return True                                   # a file it cannot read: straight to the game
     picture, making = opening.frame, iter(())
     k = getattr(display, "hires_k", 0)
-    if k >= 2 and eng.options.get("graphics") == "enhanced":
+    if k >= 2 and enhanced(eng.options):
         sharp = Sharp(opening, k, letter_px(k), display._patches() if display._remaster_on(eng) else None)
         picture, making = sharp.frame, sharp.prepare()
         while next(making, False):                    # the logos now, the title while one shows
@@ -2872,7 +2926,7 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
     while True:
         now = pygame.time.get_ticks()
         t = now - t0
-        for ev in pygame.event.get():
+        for ev in _events():
             if ev.type == pygame.QUIT:
                 return False
             if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
@@ -2933,7 +2987,7 @@ def welcome_choice(eng, display, window, present_image, view, ctrl_r=None):
     clock = pygame.time.Clock()
     mouse = None
     while True:
-        for ev in pygame.event.get():
+        for ev in _events():
             if ev.type == pygame.QUIT:
                 return False
             if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
@@ -2941,7 +2995,7 @@ def welcome_choice(eng, display, window, present_image, view, ctrl_r=None):
                     ctrl_r()
                 continue
             if ev.type == pygame.MOUSEMOTION:
-                mouse = mouse_at(view, ev.pos)
+                mouse, display.pointer_fine = mouse_at(view, ev.pos), mouse_fine(view, ev.pos)
             done = ev.type == pygame.KEYDOWN and ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER,
                                                              pygame.K_SPACE, pygame.K_ESCAPE)
             if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and mouse:
@@ -2977,7 +3031,7 @@ def beta_notice(eng, display, window, present_image, view, ctrl_r=None):
     import pygame
     clock = pygame.time.Clock()
     while True:
-        for ev in pygame.event.get():
+        for ev in _events():
             if ev.type == pygame.QUIT:
                 return False
             if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
@@ -3049,7 +3103,11 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         return window
 
     def open_window():
-        if eng.options["fullscreen"]:
+        if ANDROID:
+            from .phone import open_screen
+            win = open_screen()               # (the settings' size still applies inside it)
+            eng.screen_size = win.get_size()
+        elif eng.options["fullscreen"]:
             win = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)   # the desktop's resolution
         else:
             k = eng.scale()
@@ -3059,13 +3117,14 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
 
     fade = [None]                 # (start ms, True: in from black / False: out to black)
     rec = [None]                  # the recording running (Ctrl+R; kgb/record.py)
+    shown = [None]                # what the picture on the window is made of (picture_key)
     finishing = []                # recordings stopped, their files still being made
 
     def present(window, mouse):
         now = None if screenshot else pygame.time.get_ticks()
         k, ox, oy = view
         # Enhanced, k >= 2: some text and the pointer are drawn after scaling (Display.draw_hires)
-        display.hires_k = k if eng.options["graphics"] == "enhanced" and not screenshot else 0
+        display.hires_k = k if enhanced(eng.options) and not screenshot else 0
         display.soft = not screenshot
         img = display.compose(eng, mouse, now)
         display.keep_shown(window, k, ox, oy)
@@ -3080,11 +3139,23 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                 from .title import _dim
                 level = f if into else 1 - f
                 img = _dim(img, level)
+        # The same picture as before, with the pointer elsewhere: only the pointer is drawn (a
+        # whole picture takes about as long as the screen gives a frame: the pointer jerked).
+        plain = display.hires_k >= 2 and not rec[0] and not eng.look_note
+        key = display.picture_key(frame, window, k, ox, oy, level) if plain else None
+        same, shown[0] = key is not None and key == shown[0], key
+        if same:
+            display.move_pointer(window, k, ox, oy)
+            return to_screen(window)
         def after(w):
             if display.hires_k >= 2:
                 display._draw_rooms(w, k, ox, oy, level)   # a transition playing
                 display.draw_remaster(w, frame, k, ox, oy, level)   # the redrawn pictures
                 display.draw_hires(w, k, ox, oy, level)
+            if eng.look_note and now is not None:
+                display.look_note(w, k, ox, oy, eng.look_note[0], eng.look_note[1] - now, bool(rec[0]))
+                if now >= eng.look_note[1]:
+                    eng.look_note = None
         present_image(window, img, after)
 
     def present_image(window, img, after=None):
@@ -3097,15 +3168,21 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             else:
                 window.fill((0, 0, 0))
         size = (SCREEN_W * k, SCREEN_H * k)
-        if img.get_size() != size:
-            img = pygame.transform.scale(img, size)
-        window.blit(img, (ox, oy))
+        if img.get_size() != size and not img.get_flags() & pygame.SRCALPHA:
+            pygame.transform.scale(img.convert(window), size, window.subsurface((ox, oy) + size))
+        else:
+            if img.get_size() != size:
+                img = pygame.transform.scale(img, size)
+            window.blit(img, (ox, oy))
         if after:
             after(window)
         if rec[0]:
             rec[0].frame(window.subsurface((ox, oy) + size))
             r = max(3, 3 * k)                         # a red dot while recording (not recorded)
             pygame.draw.circle(window, (220, 30, 30), (ox + size[0] - 2 * r, oy + 2 * r), r)
+        to_screen(window)
+
+    def to_screen(window):
         if view.shown:
             pygame.transform.smoothscale(window, view.shown, pygame.display.get_surface())
         pygame.display.flip()
@@ -3201,7 +3278,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             pygame.quit()
             return 0
     if title and eng.chapter == 1 and room is None:
-        display.hires_k = view[0] if eng.options["graphics"] == "enhanced" else 0
+        display.hires_k = view[0] if enhanced(eng.options) else 0
         if not play_opening(eng, display, window, present_image, toggle_recording):
             finish_recordings()
             if eng.jukebox:
@@ -3216,11 +3293,11 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
     mouse = (160, 100)
     running = True
     while running:
-        for ev in pygame.event.get():
+        for ev in _events():
             if ev.type == pygame.QUIT:
                 running = False
             elif ev.type == pygame.MOUSEMOTION:
-                mouse = mouse_at(view, ev.pos)
+                mouse, display.pointer_fine = mouse_at(view, ev.pos), mouse_fine(view, ev.pos)
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
                 eng.click(*mouse)
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 3:
@@ -3230,6 +3307,8 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             elif ev.type == pygame.KEYDOWN:
                 if ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
                     toggle_recording()
+                elif ev.key == pygame.K_g and ev.mod & pygame.KMOD_CTRL:
+                    eng.next_look(pygame.time.get_ticks())
                 elif ev.key == pygame.K_ESCAPE:
                     now = pygame.time.get_ticks()
                     if eng.quit_prompt and now < eng.quit_prompt:

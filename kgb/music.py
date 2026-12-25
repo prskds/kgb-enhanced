@@ -18,6 +18,7 @@ import queue
 import threading
 import time
 
+from . import ANDROID
 from .adlib import RATE, TUNES, Tune
 from .cryo import decompress_a
 
@@ -179,12 +180,17 @@ class Music:
             self.playing = True
             return
         data, _ = decompress_a(self.game.read(name + ".SQX"), 2)
-        ctx = multiprocessing.get_context("spawn")
-        chunks, stop = ctx.Queue(AHEAD), threading.Event()
-        proc = ctx.Process(target=render_tune,
-                           args=(data, self.format[0], self.format[2], chunks, self.device),
-                           name="music " + name, daemon=True)
-        proc.start()
+        stop = threading.Event()
+        if ANDROID:                       # no multiprocessing there
+            from .phone import forked
+            chunks, proc = forked(render_tune, data, self.format[0], self.format[2], self.device)
+        else:
+            ctx = multiprocessing.get_context("spawn")
+            chunks = ctx.Queue(AHEAD)
+            proc = ctx.Process(target=render_tune,
+                               args=(data, self.format[0], self.format[2], chunks, self.device),
+                               name="music " + name, daemon=True)
+            proc.start()
         self._stop, self._proc, self._chunks = stop, proc, chunks
         threading.Thread(target=self._feed, args=(chunks, stop), name="music feed", daemon=True).start()
         self.playing = True

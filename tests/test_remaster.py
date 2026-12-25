@@ -19,6 +19,12 @@ def setUpModule():
     pygame.init()
     pygame.display.set_mode((1, 1))
 
+    # the settings of a new player, not those saved here by whoever plays
+    from kgb import engine
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    unittest.addModuleCleanup(setattr, engine, "SAVE_DIR", engine.SAVE_DIR)
+    engine.SAVE_DIR = tmp.name
 
 class Patches(unittest.TestCase):
     def _patch(self, one, redrawn, folder, alpha=False):
@@ -40,6 +46,122 @@ class Patches(unittest.TestCase):
         os.replace(os.path.join(folder, key + ".png"), os.path.join(folder, key + ".jpg"))
         if alpha:
             pygame.image.save(grey, os.path.join(folder, key + ".png"))
+
+    def test_redrawn_look_picks_the_room_then_any_then_the_sharper_one(self):
+        from kgb.remaster import Redrawn
+        one, other = pygame.Surface((2, 2), pygame.SRCALPHA), pygame.Surface((2, 1))
+        one.fill((100, 100, 100, 255))
+        other.fill((60, 60, 60))
+
+        def redraw(surf, v):
+            big = pygame.Surface((surf.get_width() * 4, surf.get_height() * 4), pygame.SRCALPHA)
+            big.fill((v, v, v, 255))
+            return big
+        with tempfile.TemporaryDirectory() as old, tempfile.TemporaryDirectory() as new:
+            self._patch(one, redraw(one, 110), old, alpha=True)
+            self._patch(other, redraw(other, 70), old)
+            self._patch(one, redraw(one, 140), new, alpha=True)
+            key = fingerprint(one)
+            for ext in (".jpg", ".png"):                         # the one for room 44 moves aside
+                os.replace(os.path.join(new, key + ext), os.path.join(new, key + "@44" + ext))
+            self._patch(one, redraw(one, 120), new, alpha=True)
+            rm = Redrawn(Remaster(old), new)
+            got = [rm.hires(one, room=44), rm.hires(one, room=45), rm.hires(one), rm.hires(other)]
+            self.assertEqual([g.get_at((1, 1))[0] for g in got], [140, 120, 120, 70])
+            self._patch(one, redraw(one, 90), new, alpha=True)   # room 44 of chapter 4 is another
+            for ext in (".jpg", ".png"):                         # place than chapter 2's
+                os.replace(os.path.join(new, key + ext), os.path.join(new, key + "@4.44" + ext))
+            rm = Redrawn(Remaster(old), new)
+            got = [rm.hires(one, room=44, chapter=c) for c in (4, 2)]
+            self.assertEqual([g.get_at((1, 1))[0] for g in got], [90, 140])
+            self.assertTrue(Redrawn(Remaster(old), os.path.join(new, "none")))
+
+    def test_a_change_too_big_for_one_patch_uses_a_second(self):
+        """Black drawn white is 255 levels, a patch holds 127: <fingerprint>+.jpg has the rest."""
+        one, white = pygame.Surface((2, 1)), pygame.Surface((8, 4))
+        white.fill((255, 255, 255))
+        with tempfile.TemporaryDirectory() as folder:
+            self._patch(one, white, folder)
+            key = fingerprint(one)
+            self.assertEqual(Remaster(folder).hires(one).get_at((0, 0))[:3], (127, 127, 127))
+            rest = pygame.Surface((8, 4))
+            rest.fill((255, 255, 255))                           # 127 more
+            pygame.image.save(rest, os.path.join(folder, "rest.png"))
+            os.replace(os.path.join(folder, "rest.png"), os.path.join(folder, key + "+.jpg"))
+            rm = Remaster(folder)
+            self.assertEqual(rm.keys, {key})
+            self.assertEqual(rm.hires(one).get_at((0, 0))[:3], (254, 254, 254))
+
+    def test_the_look_changes_while_playing(self):
+        """Settings > Graphics > Mode: Redrawn's pictures, then Enhanced's again."""
+        from kgb.display import Display
+        from kgb.engine import Engine
+
+        class Plain:
+            def __init__(self, v):
+                self.v = v
+
+            def __bool__(self):
+                return True
+
+            def hires(self, surf, key=None, room=None, chapter=None):
+                big = pygame.Surface((surf.get_width() * 4, surf.get_height() * 4))
+                big.fill((self.v, 0, 0))
+                return big
+        eng = Engine(CSP, 1, 44)
+        eng.messages, eng.tail_effects = [], []
+        d = Display(eng.game, animate=False)
+        d.hires_k = 4
+        d._rm, d._rm_new, d._rm_cache = Plain(50), Plain(200), {}
+        seen = []
+        for look in ("enhanced", "redrawn", "enhanced", "classic"):
+            eng.options["graphics"] = look
+            win = pygame.Surface((1280, 800))
+            img = d.compose(eng)
+            win.blit(pygame.transform.scale(img, (1280, 800)), (0, 0))
+            d.draw_remaster(win, img, 4, 0, 0)
+            seen.append(win.get_at((640, 40))[:3])
+        self.assertEqual(seen[:3], [(50, 0, 0), (200, 0, 0), (50, 0, 0)])
+        self.assertNotIn(seen[3], seen[:3])
+
+    def test_the_little_pictures_are_the_redrawn_ones(self):
+        """Redrawn: the panel's slot and the map's rooms come from the redrawn pictures; the other
+        looks keep the original's."""
+        from kgb.display import Display
+        from kgb.engine import SLOT, Engine
+
+        class Green:
+            def __bool__(self):
+                return True
+
+            def hires(self, surf, key=None, room=None, chapter=None):
+                big = pygame.Surface((surf.get_width() * 4, surf.get_height() * 4), pygame.SRCALPHA)
+                big.fill((0, 250, 0, 255))
+                return big
+        eng = Engine(CSP, 1, 21)
+        eng.messages, eng.tail_effects = [], []
+        eng.visited = {19, 21}
+        m = eng.map_room()
+        thumb = next(p for p in eng.map_pack.room(m).parts
+                     if eng.map_pack.sprite(p.bank, p.frame, p.shrink).w > 60 and p.y > 60 and p.x < 100)
+        for look in ("redrawn", "enhanced"):
+            d = Display(eng.game, animate=False)
+            d.hires_k = 4
+            d._rm = d._rm_new = Green()
+            d._rm_cache = {}
+            eng.options["graphics"] = look
+            for mode in (None, "map", "inventory"):
+                eng.mode = mode
+                win = pygame.Surface((1280, 800))
+                img = d.compose(eng)
+                win.blit(pygame.transform.scale(img, (1280, 800)), (0, 0))
+                d.draw_remaster(win, img, 4, 0, 0)
+                at = [(SLOT[0] + (30 if mode else 6), SLOT[1] + 12)]
+                if mode == "map":
+                    at.append((thumb.x + 20, thumb.y + 12))
+                for x, y in at:
+                    got = win.get_at((x * 4 + 1, y * 4 + 1))[:3]
+                    self.assertEqual(got[1] > 230 and got[0] < 30, look == "redrawn", (look, mode, x, y, got))
 
     def test_patch_gives_back_the_redraw(self):
         one = pygame.Surface((3, 2))
@@ -308,6 +430,29 @@ class Drawing(unittest.TestCase):
             self.assertGreater(frames, 3, kind)
 
 
+class Overlap(unittest.TestCase):
+    def test_wall_beside_a_figure_shows_who_stands_behind(self):
+        """A figure redrawn for its room has the room's wall where the original was wider: over
+        somebody behind it that strip shows them. The wall's colour inside it stays."""
+        import pygame
+        from kgb.display import Display
+        wall = pygame.Surface((160, 160))
+        wall.fill((150, 80, 80))
+        behind = wall.copy()
+        behind.fill((20, 120, 30), (80, 0, 80, 160))             # somebody, on the right
+        big = pygame.Surface((80, 80), pygame.SRCALPHA)          # 20 x 20 at (10, 10)
+        big.fill((150, 80, 80, 255))
+        big.fill((40, 40, 60, 255), (12, 12, 56, 56))            # the figure, 3 pixels slimmer
+        big.fill((150, 80, 80, 255), (52, 36, 6, 6))             # a button as red as the wall
+        out = Display._over_people(big, pygame.mask.Mask((20, 20), True), wall, behind, 10, 10)
+        self.assertEqual(out.get_at((76, 40))[:3], (20, 120, 30))      # beside it: who is behind
+        self.assertEqual(out.get_at((4, 40))[:3], (150, 80, 80))       # nobody there: the wall
+        self.assertEqual(out.get_at((50, 50))[:3], (40, 40, 60))
+        self.assertEqual(out.get_at((54, 38))[:3], (150, 80, 80))      # the button is his
+        self.assertEqual(behind.get_at((40 + 50, 40 + 50))[:3], (40, 40, 60))    # now he is there too
+        self.assertEqual(behind.get_at((40 + 76, 40 + 40))[:3], (20, 120, 30))
+
+
 class PieceCache(unittest.TestCase):
     def test_a_narrower_mask_is_not_served_its_piece(self):
         """The same redraw over the same pixels, first allowed on none of them (someone's first
@@ -329,6 +474,27 @@ class PieceCache(unittest.TestCase):
             d._underlays = [(ref, hires, (40, 40), 0, 0, allow, ref)]
             d.draw_remaster(win, frame, k, 0, 0)
             self.assertEqual(tuple(win.get_at((40 * k + 5, 40 * k + 5)))[:3], want)
+
+    def test_a_narrower_redrawn_face_has_the_room_beside_it(self):
+        """Where a redrawn face ends before the original's does, the redrawn room shows (dark and
+        shaded as there), never the original's pixels."""
+        from kgb.display import SHADE, Display
+        d = Display(find_game(CONSPIRACY), animate=False)
+        room = pygame.Surface((1280, 596))
+        room.fill((200, 160, 80))
+        face = pygame.Surface((80, 80), pygame.SRCALPHA)    # 20x20: only its left half is the face
+        face.fill((250, 10, 10, 255), (0, 0, 40, 80))
+        dim = 255 - SHADE[3]
+        for dark, band, want in ((0, None, (200, 160, 80)),
+                                 (3, None, (100, 80, 40)),
+                                 (0, (15, 100, 40, 60), tuple(v * dim // 255 for v in (200, 160, 80)))):
+            out = d._own_outline(face, room, (10, 120), band, dark)
+            self.assertEqual(tuple(out.get_at((10, 40))), (250, 10, 10, 255))
+            got = out.get_at((70, 40))
+            self.assertEqual(got.a, 255)
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, delta=2)
+
 
 if __name__ == "__main__":
     unittest.main()

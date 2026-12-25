@@ -16,6 +16,7 @@ DOOR_MS, FIGURE_MS = 170, 330      # the outline from the door; the figure
 GLIDE = 9                          # how far (game pixels) a figure comes from its door's side
 FEATHER = 40                       # the soft edge of a wipe, in game pixels
 OUTLINE = (214, 232, 232)
+LEAVE_MS = 600                     # a chapter's last picture going to black before the next opens
 ARRIVE_MS = 800                    # a new place coming up from black
 FRAME_MS = 16
 ROOMS = ("in", "out", "swap", "wipe", "diag")
@@ -27,6 +28,11 @@ def ease(f):
     return f * f * (3 - 2 * f)
 
 
+def enhanced(options):
+    """Enhanced graphics' sharp text, transitions and touches (the Redrawn look has them all)."""
+    return options.get("graphics") in ("enhanced", "redrawn")
+
+
 class Smooth:
     """What Display does with them; `soft` is set by the game's window (Engine's play)."""
     soft = False
@@ -36,12 +42,27 @@ class Smooth:
     def _soft_on(self, eng, now):
         note = getattr(eng, "port_notice", None)      # (a notice lies on the picture itself)
         return bool(self.soft and now is not None and getattr(self, "hires_k", 0) >= 2 and
-                    eng.options.get("graphics") == "enhanced" and
+                    enhanced(eng.options) and
                     not (note and now < note[2]) and now >= eng.quit_prompt)
 
     # ---- a portrait comes or goes: the whole picture fades into the next ----
-    def _start_fade(self):
-        self._fade = {"old": None, "start": None}
+    def _start_fade(self, ms=PORTRAIT_MS):
+        self._fade = {"old": None, "start": None, "ms": ms}
+
+    def _ready_picture(self, eng, e):
+        """A chapter's picture made at the size of the screen while the last one still stands:
+        made when it is due, it held up its own coming in, which then began half lit."""
+        pic, _ = self.picture(e.picture)
+        hires = self._patches().hires(pic) if self._rm_active else None
+        if hires is None:
+            return
+        k = self.hires_k
+        kept = self._underlays, self._shades, self._frame, self.__dict__.get("_row_layer")
+        self._underlays, self._shades, self._row_layer = [], [], None
+        self._frame = frame = pic.copy()
+        self._under(pic, hires, 0, 0)
+        self.draw_remaster(pygame.Surface((SCREEN_W * k, SCREEN_H * k)), frame, k, 0, 0)
+        self._underlays, self._shades, self._frame, self._row_layer = kept
 
     def keep_shown(self, window, k, ox, oy):
         """Before the new picture goes on the window: what is on it, without the pointer."""
@@ -68,10 +89,10 @@ class Smooth:
             if fade["start"] == "next":
                 fade["start"] = now - 2 * FRAME_MS
             t = now - fade["start"]
-        if t >= PORTRAIT_MS:
+        if t >= fade["ms"]:
             self._fade = None
             return
-        fade["old"].set_alpha(round(255 * (1 - ease(t / PORTRAIT_MS))))
+        fade["old"].set_alpha(round(255 * (1 - ease(t / fade["ms"]))))
         window.blit(fade["old"], (ox, oy))
 
     # ---- rooms and people ----
@@ -236,9 +257,10 @@ class Smooth:
             e.parts = e.parts[:names.index("tab_in")] + [("arrive", ARRIVE_MS)]
             e.duration = sum(ms for _, ms in e.parts)
 
-    @staticmethod
-    def _darken(surf, level):
-        black = pygame.Surface(surf.get_size())
+    def _darken(self, surf, level):
+        black = self.__dict__.get("_black")           # (kept: a new one every frame takes long)
+        if black is None or black.get_size() != surf.get_size():
+            black = self._black = pygame.Surface(surf.get_size())
         black.set_alpha(round(255 * (1 - max(0.0, level))))
         surf.blit(black, (0, 0))
 

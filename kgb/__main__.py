@@ -3,7 +3,7 @@ import argparse
 import os
 import sys
 
-from . import image
+from . import ANDROID, image
 from .cryo import DecodeError, decompress_a
 from .gamefiles import GameDir, GameNotFound, project_game_dirs
 
@@ -13,8 +13,23 @@ def _message(title, text):
     try:
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, text, title, 0x40)
-    except Exception:
+    except Exception:                     # Mac and Linux: a window with the text in it
         print(text)
+        try:
+            import pygame
+            pygame.init()
+            window = pygame.display.set_mode((900, 320))
+            pygame.display.set_caption(title)
+            font = pygame.font.Font(None, 26)
+            for i, line in enumerate(text.split("\n")):
+                window.blit(font.render(line, True, (230, 230, 230)), (24, 24 + 32 * i))
+            pygame.display.flip()
+            while not any(e.type in (pygame.QUIT, pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN)
+                          for e in pygame.event.get()):
+                pygame.time.wait(30)
+            pygame.quit()
+        except Exception:
+            pass
 
 
 def guess_game_dir():
@@ -165,7 +180,7 @@ def main(argv=None):
             sp.add_argument("action", choices=("export", "unpack", "make"))
             sp.add_argument("folders", nargs="+",
                             help="export: the folder for the 1x pictures; unpack: the folder for "
-                                 "the redrawn pictures, from the patches; make: SRC UP")
+                                 "the redrawn pictures, from the patches; make: SRC UP [OUT]")
             continue
         sp.add_argument("game", nargs="?", help="game folder (containing CSPPRG.EXE or KGBPRG.EXE)")
         if name.startswith("export"):
@@ -217,11 +232,17 @@ def main(argv=None):
                 n = remaster.unpack(args.folders[0], games)
             print("%d pictures from %d copies into %s" % (n, len(games), args.folders[0]))
         else:
-            made, clipped = remaster.make(args.folders[0], args.folders[1])
-            print("%d patches into %s (%d values clipped)" % (made, remaster.PATCH_DIR, clipped))
+            out = args.folders[2] if len(args.folders) > 2 else remaster.PATCH_DIR
+            made, clipped = remaster.make(args.folders[0], args.folders[1], out)
+            print("%d patches into %s (%d values clipped)" % (made, out, clipped))
         return 0
     path = getattr(args, "game", None) or guess_game_dir()
     if cmd == "play":
+        if not path and ANDROID:                      # the first start on a phone: ask for it
+            from .phone import choose_copy
+            path = choose_copy()
+            if not path:
+                return 0
         if not path:
             if getattr(sys, "frozen", False):         # the built game: no console to print to
                 from . import ROOT

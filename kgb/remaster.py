@@ -8,6 +8,8 @@ adds the two back together at startup (Remaster.hires).
 
 Patches live in `remaster/`, filed under the fingerprint:
   <fingerprint>.jpg   the colour difference + 128 (JPEG, quality 95, full colour resolution)
+  <fingerprint>+.jpg  where a change is more than 127 levels: what the .jpg cannot hold, + 128
+                      (pictures drawn anew; without it squares of the original show through)
   <fingerprint>.png   for pictures with transparency: half the difference in transparency + 128
                       (greyscale, lossless; differences up to 255 fit: a portrait's new soft
                       outline where the original was transparent)
@@ -26,6 +28,7 @@ import os
 
 from . import ROOT
 PATCH_DIR = os.path.join(ROOT, "remaster")
+REDRAWN_DIR = os.path.join(ROOT, "redrawn")          # the Redrawn look (class Redrawn)
 SCALE = 4
 
 
@@ -98,6 +101,8 @@ class Remaster:
             self.keys = {n[:-4] for n in os.listdir(folder) if n.endswith(".jpg")}
         except OSError:
             self.keys = set()
+        self.rest = {k[:-1] for k in self.keys if k.endswith("+")}       # a second difference
+        self.keys = {k for k in self.keys if not k.endswith("+")}
         self.bases = {}                               # talking frame -> its frame 00
         try:
             with open(os.path.join(folder, "talking.txt"), encoding="ascii") as f:
@@ -127,8 +132,9 @@ class Remaster:
         self._done.pop(key, None)
         return out
 
-    def hires(self, surf, key=None):
-        """The redrawn picture (4x) for a 1x picture, or None when there is no patch for it."""
+    def hires(self, surf, key=None, room=None):
+        """The redrawn picture (4x) for a 1x picture, or None when there is no patch for it.
+        `room`: where a character stands (for Redrawn)."""
         import pygame
         key = key or fingerprint(surf)
         if key in self._done:
@@ -153,10 +159,45 @@ class Remaster:
                                 pygame.transform.scale(surf.convert_alpha(), big.get_size()))
                 if rgb.get_size() == big.get_size() and (alpha is None or len(alpha) == big.get_width() * big.get_height()):
                     out = apply_patch(big, rgb.convert(), alpha)
+                    if key in self.rest:
+                        rest = pygame.image.load(os.path.join(self.folder, key + "+.jpg"))
+                        if rest.get_size() == out.get_size():
+                            out = apply_patch(out, rest.convert())
             except (pygame.error, OSError):
                 out = None
         self._done[key] = out
         return out
+
+
+class Redrawn(Remaster):
+    """The Redrawn look: pictures drawn anew, as patches of the same kind in redrawn/. A character
+    drawn for one room has "<fingerprint>@<room>" ("@<chapter>.<room>" where two chapters use the
+    same figure and room number for different places); whatever is not drawn anew yet comes from
+    `base`, the sharper pictures of remaster/."""
+
+    def __init__(self, base, folder=REDRAWN_DIR):
+        super().__init__(folder)
+        self.base = base
+
+    def __bool__(self):
+        return bool(self.keys) or bool(self.base)
+
+    def family(self, frames):
+        super().family(frames)
+        self.base.family(frames)
+
+    def take(self, surf):
+        out = super().take(surf)
+        self.base._done.pop(fingerprint(surf), None)
+        return out
+
+    def hires(self, surf, key=None, room=None, chapter=None):
+        key = key or fingerprint(surf)
+        for k in ("%s@%s.%s" % (key, chapter, room), "%s@%s" % (key, room), key):
+            out = super().hires(surf, k) if k in self.keys else None
+            if out is not None:
+                return out
+        return self.base.hires(surf, key)
 
 
 # ---- making patches (developers) ----
@@ -350,11 +391,12 @@ def unpack(folder, games, patches=PATCH_DIR):
     return count
 
 
-def make(src, up, out=PATCH_DIR, quality=95):
+def make(src, up, out=PATCH_DIR, quality=95, rest=False):
     """A patch for every picture in src that has its redrawn version (same file name) in up.
     JPEG with full colour resolution (4:4:4): lossy WebP halves the colour resolution, which
     broke the noisy pictures into blocks and smeared their colours. The same pictures give the
-    same files again, so remaking all of them changes only the patches of changed pictures."""
+    same files again, so remaking all of them changes only the patches of changed pictures.
+    `rest`: what goes past 127 levels into a second patch (pictures drawn anew need it)."""
     import numpy as np
     from PIL import Image
     os.makedirs(out, exist_ok=True)
@@ -383,6 +425,13 @@ def make(src, up, out=PATCH_DIR, quality=95):
         jpg = os.path.join(out, key + ".jpg")
         Image.fromarray(d.clip(0, 255).astype(np.uint8), "RGB").save(
             jpg, quality=quality, subsampling=0, optimize=True)
+        more = d - d.clip(0, 255) + 128
+        rpath = os.path.join(out, key + "+.jpg")
+        if rest and int((abs(more - 128).max(-1) > 6).sum()) > 8:
+            Image.fromarray(more.clip(0, 255).astype(np.uint8), "RGB").save(
+                rpath, quality=quality, subsampling=0, optimize=True)
+        else:
+            rpath = None
         apath = os.path.join(out, key + ".png")
         if alpha:
             da = (np.round((b[..., 3] - big[..., 3]) / 2) + 128).clip(0, 255)
@@ -393,6 +442,9 @@ def make(src, up, out=PATCH_DIR, quality=95):
             got = np.asarray(Image.open(jpg).convert("RGB")).astype(np.int16)
             h0 = big.copy()
             h0[..., :3] = np.clip(np.clip(big[..., :3] - np.maximum(128 - got, 0), 0, 255) + np.maximum(got - 128, 0), 0, 255)
+            if rpath:
+                got = np.asarray(Image.open(rpath).convert("RGB")).astype(np.int16)
+                h0[..., :3] = np.clip(np.clip(h0[..., :3] - np.maximum(128 - got, 0), 0, 255) + np.maximum(got - 128, 0), 0, 255)
             ga = da.astype(np.int16)
             for step in (-np.maximum(128 - ga, 0),) * 2 + (np.maximum(ga - 128, 0),) * 2:
                 h0[..., 3] = np.clip(h0[..., 3] + step, 0, 255)

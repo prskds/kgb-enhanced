@@ -18,8 +18,10 @@ You choose how it looks, at any whole-number size your screen holds (960x600 and
 - **Enhanced** keeps the same game with upscaled graphics: every picture redrawn at four times the
   detail, sharper and cleaner, the text drawn at your screen's resolution, and smooth transitions
   between rooms, portraits and people coming and going.
+- **Redrawn** has the pictures drawn anew, with the originals as the guide. It isn't finished: some rooms
+  and people still look rough or show their Enhanced picture.
 
-Both are in the one download, and you can switch between them in the settings at any time.
+All three are in the one download, and you can switch between them in the settings (or with Ctrl+G) at any time.
 
 The music can be the original AdLib sound, an enhanced AdLib in stereo, or the Roland MT-32 version through
 a MIDI device. The very first start asks which you want; all of it can be changed later in the settings.
@@ -66,6 +68,17 @@ left) > Graphics.
 
 If you have the older version with its separate redrawn-pictures download, you only need this one now.
 
+### Android, Mac and Linux (test versions)
+
+These are new, built automatically and not played through yet. They are with the test releases on the same
+[Releases page](https://github.com/prskds/kgb-enhanced/releases).
+
+- **Android** (`...-android.apk`; a 64-bit phone with Android 7 or later): put your unzipped game folder on the
+  phone, open the `.apk` there and allow the install. The first start asks for the game's folder and copies it into
+  the app. Tap to click, hold for a right click, drag to move the pointer or scroll a list; the back button is Esc.
+- **Mac** (`...-mac-apple-silicon.tar.gz` or `...-mac-intel.tar.gz`) and **Linux** (`...-linux.tar.gz`): as on
+  Windows, with the program named `KGB`. The Mac program isn't signed; `HOW TO PLAY.txt` in it says how to open it.
+
 ### From the source code (any system with Python)
 
 The repo already holds the redrawn pictures' patches, so nothing else is needed for them. See [Use](#use)
@@ -86,7 +99,7 @@ run the same way but haven't been played through yet.
 | Panel: settings menu (save, load, restart, quit), map, inventory screen, hourglass | done; saves use the port's own format |
 | Rewind button | done, plus the port's own "Continue from here" |
 | Shadows and dark rooms (the rooms' shade tables) | done, with the game's own darkening tables |
-| Redrawn pictures (Enhanced) | every chapter: rooms, characters in each talking frame, portraits, full-screen pictures, inventory objects, the panel |
+| Sharper pictures (Enhanced) | every chapter: rooms, characters in each talking frame, portraits, full-screen pictures, inventory objects, the panel |
 | Music | Settings menu > Music > Sound: **Enhanced**, the default (the AdLib tunes, emulated: the game's driver and an OPL2 model, in the game's jukebox order; mixed in stereo with each voice in its own place and doubled by a second chip tuned slightly sharp), **Original** (the same tunes as the card played them, in mono), **MIDI** (the game's four MT-32 tunes sent to a MIDI device: a real MT-32 or an emulator's MIDI driver such as Munt gets them as they are, any other synth such as Windows' own gets them mapped to General MIDI sounds; not in the beta), or **Off** |
 | Sound effects | none found in KGB: its files and program only play music (Conspiracy's own program not checked) |
 | Conspiracy's full-motion video (`.BGF`) | out of scope |
@@ -135,7 +148,7 @@ a key skips to the next part; Esc skips all of it.
 inventory, hourglass (let time pass) and the clock, with Rewind under it.
 
 Keys: I or Tab inventory, W wait, H hint, Backspace rewind, Esc back (twice to quit), F1 shows the
-clickable zones. Ctrl+R starts and stops a recording of the picture and the music, saved as an MP4
+clickable zones, Ctrl+G switches between the graphics modes. Ctrl+R starts and stops a recording of the picture and the music, saved as an MP4
 in `recordings/` (needs `ffmpeg.exe` in an `ffmpeg/` folder or on the PATH; MIDI music is not
 recorded). For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts that chapter.
 
@@ -153,7 +166,7 @@ the game offers it), restart the chapter, a new game, quit. They are kept in `sa
   Golitsin's building without the matches (`kgb/warnings.py`; `py -3 -m kgb warnings` lists them).
 - **Continue from here:** Rewind steps back through the chapter's lines and rooms, as in the original;
   the port can also play on from an earlier moment, undoing what came after (`kgb/rewind.py`).
-- **Redrawn pictures** (Enhanced): rooms, characters, portraits and full-screen pictures at four times
+- **Sharper pictures** (Enhanced): rooms, characters, portraits and full-screen pictures at four times
   the detail. The repo holds no pictures, only patches in `remaster/` (the difference from the original,
   filed under its fingerprint), useless without your own copy. The tools that make them, and how to
   change a picture, are in [`tools/remaster`](tools/remaster/README.md).
@@ -192,6 +205,7 @@ py -3 -m unittest discover -s tests -v
 - `docs/FORMATS.md`: everything learned about the file formats and the original program's behaviour
 - `tools/`: development aids for studying the original program (`unlzexe.py` unpacks it, `disasm.py`
   disassembles it into `build/`, which is kept out of version control and must not be shared)
+- `tools/release/`: the builds for every platform (run by `.github/workflows/release.yml`)
 - `tools/remaster/`: the redraw behind the redrawn pictures; `remaster/`: its patches
 
 ## License
