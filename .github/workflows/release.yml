@@ -48,6 +48,7 @@ jobs:
       - run: python tools/release/build.py --android
       - working-directory: dist/android
         run: |
+          export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx6g"      # the pictures are one big file to it
           export PYGAME_CYTHON="$RUNNER_TEMP/cython"
           python -m pip install --target "$PYGAME_CYTHON" --platform any --python-version 3.11 --only-binary=:all: "cython==3.0.11"
           buildozer android debug > build.log 2>&1 || { grep -v "#  *[A-Za-z0-9_]* = " build.log | tail -n 250 | cut -c1-1500; exit 1; }
