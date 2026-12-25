@@ -9,9 +9,9 @@ CRASH = os.path.join(os.environ["ANDROID_PRIVATE"], "crash.txt")     # a crash b
 def show(title, text):
     """On the screen, for a photo of it, until a tap."""
     import pygame
-    pygame.display.quit()                         # the game's own screen, if it got that far
+    from kgb.phone import open_screen
     pygame.init()
-    window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    window = open_screen()                        # the game's own screen, if it got that far
     font = pygame.font.Font(None, max(18, window.get_height() // 28))
     pygame.time.wait(1000)
     pygame.event.clear()
@@ -42,5 +42,8 @@ except BaseException:
     print(report)                                 # adb logcat -s python
     with open(os.path.join(os.environ["ANDROID_PRIVATE"], "error.txt"), "w") as f:
         f.write(report)
-    show("KGB stopped with an error. Tap to close.", report)
+    try:
+        show("KGB stopped with an error. Tap to close.", report)
+    except BaseException:
+        traceback.print_exc()
 os._exit(0)
