@@ -68,16 +68,11 @@ left) > Graphics.
 
 If you have the older version with its separate redrawn-pictures download, you only need this one now.
 
-### Android, Mac and Linux (test versions)
+### Android (being prepared)
 
-These are new, built automatically and not played through yet. They are with the test releases on the same
-[Releases page](https://github.com/prskds/kgb-enhanced/releases).
-
-- **Android** (`...-android.apk`; a 64-bit phone with Android 7 or later): put your unzipped game folder on the
-  phone, open the `.apk` there and allow the install. The first start asks for the game's folder and copies it into
-  the app. Tap to click, hold for a right click, drag to move the pointer or scroll a list; the back button is Esc.
-- **Mac** (`...-mac-apple-silicon.tar.gz` or `...-mac-intel.tar.gz`) and **Linux** (`...-linux.tar.gz`): as on
-  Windows, with the program named `KGB`. The Mac program isn't signed; `HOW TO PLAY.txt` in it says how to open it.
+A version for 64-bit phones with Android 7 or later is on its way: the program is ready for it, but it hasn't been
+built or tried on a phone yet. You will choose your game's folder at the first start; tap to click, hold for a right
+click, drag to move the pointer or scroll a list, and the back button is Esc.
 
 ### From the source code (any system with Python)
 
@@ -205,7 +200,7 @@ py -3 -m unittest discover -s tests -v
 - `docs/FORMATS.md`: everything learned about the file formats and the original program's behaviour
 - `tools/`: development aids for studying the original program (`unlzexe.py` unpacks it, `disasm.py`
   disassembles it into `build/`, which is kept out of version control and must not be shared)
-- `tools/release/`: the builds for every platform (run by `.github/workflows/release.yml`)
+- `tools/release/`: the Windows build, and what the Android build is made from
 - `tools/remaster/`: the redraw behind the redrawn pictures; `remaster/`: its patches
 
 ## License
