@@ -16,7 +16,6 @@ import time
 HOLD_MS = 450                             # a finger still for this long: right click
 SLOP = 40                                 # it moved: more than 1/40 of the screen's height
 STEP = 14                                 # dragging 1/14 of the height: one step of the wheel
-FOLDER_REQUEST = 1992
 SKIP = (".BGF",)                          # Conspiracy's full-motion video: large, and not played
 os.environ.setdefault("SDL_ANDROID_TRAP_BACK_BUTTON", "1")   # the back button comes as a key
 HIGH = 800                                # the picture is made this high (4 x 200) at most
@@ -76,9 +75,13 @@ def open_screen():
     os.environ["PYGAME_FORCE_SCALE"] = "photo"               # smooth, and not only by whole numbers
     size = pygame.display.get_desktop_sizes()[0]
     w, h = max(size), min(size)                              # the phone may still be upright
-    if h <= HIGH:
-        return pygame.display.set_mode((w, h), pygame.FULLSCREEN)
-    return pygame.display.set_mode((round(w * HIGH / h), HIGH), pygame.FULLSCREEN | pygame.SCALED)
+    flags = pygame.FULLSCREEN
+    if h > HIGH:
+        w, h, flags = round(w * HIGH / h), HIGH, flags | pygame.SCALED
+    now = pygame.display.get_surface()                       # choose_copy's: a scaled screen cannot
+    if now and now.get_size() == (w, h):                     # always be opened a second time
+        return now
+    return pygame.display.set_mode((w, h), flags)
 
 
 # ---- the music's process ----
@@ -220,29 +223,23 @@ def choose_copy():
     pygame.init()
     window = open_screen()
     target = os.path.join(HOME, "game")
-    chosen, note, copying, progress = [], [""], None, None
+    note, copying, progress = [""], None, None
     try:
-        from android import activity
-
-        def on_result(request, result, intent):
-            if request == FOLDER_REQUEST and result == -1 and intent:
-                chosen.append(intent.getData())
-        activity.bind(on_activity_result=on_result)
+        from jnius import autoclass                          # tools/release/android/java
+        picker = autoclass("io.github.prskds.ChosenFolder")
     except ImportError:
-        activity = None
+        picker = None
     clock = pygame.time.Clock()
     while True:
         for ev in events():
             if ev.type == pygame.QUIT or ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE:
                 return None
-            if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and not copying and activity:
-                from jnius import autoclass
-                Intent = autoclass("android.content.Intent")
-                autoclass("org.kivy.android.PythonActivity").mActivity.startActivityForResult(
-                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), FOLDER_REQUEST)
-        if chosen and not copying:
+            if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and not copying and picker:
+                picker.ask()
+        chosen = picker.take() if picker and not copying else None
+        if chosen:
             note[0] = ""
-            copying = copy_chosen(chosen.pop(), target, lambda text: note.__setitem__(0, text))
+            copying = copy_chosen(chosen, target, lambda text: note.__setitem__(0, text))
         if copying:
             try:
                 progress = next(copying)

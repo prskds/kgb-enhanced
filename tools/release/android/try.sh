@@ -1,19 +1,49 @@
 # Run by .github/workflows/android-try.yml with a simulated phone connected.
 P=io.github.prskds.kgbenhanced
 mkdir -p try
+shot() { adb exec-out screencap -p > try/$1.png; }
+# tap TEXT : taps what shows that text (any case), if anything does
+tap() {
+    adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+    adb shell cat /sdcard/ui.xml > try/ui.xml
+    XY=$(python3 - "$1" <<'PY'
+import re, sys
+for node in re.findall(r"<node [^>]*>", open("try/ui.xml", encoding="utf-8", errors="replace").read()):
+    if re.search(r' text="%s"' % re.escape(sys.argv[1]), node, re.I):
+        a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+        print((a + c) // 2, (b + d) // 2)
+        break
+PY
+)
+    echo "tap '$1': $XY" | tee -a try/taps.txt
+    [ -n "$XY" ] && adb shell input tap $XY
+    sleep 5
+}
 adb shell getprop ro.product.cpu.abilist | tee try/abis.txt
 adb install apk/*.apk 2>&1 | tee try/install.txt
+# a folder that looks like a copy of the game by its names only: no game files are used here
+adb shell "mkdir -p /sdcard/Download/KGBTEST; cd /sdcard/Download/KGBTEST; for n in KGBPRG.EXE SPRITES.ANC CHAP1.PAC; do echo none > \$n; done"
 adb logcat -c
 adb logcat -v time > try/logcat.txt &
 adb shell am start -n $P/org.kivy.android.PythonActivity
-for i in $(seq 1 12); do
+for i in $(seq 1 6); do
     sleep 10
-    adb exec-out screencap -p > try/screen_$(printf %02d $i).png
+    shot screen_$(printf %02d $i)
     echo "$i $(adb shell pidof $P)" | tee -a try/running.txt
 done
 adb shell input tap 1100 500                     # the first screen: opens the folder picker
 sleep 8
-adb exec-out screencap -p > try/screen_tapped.png
-adb shell run-as $P ls -la files files/app files/kgb > try/files.txt 2>&1
+shot picker
+tap Download
+tap KGBTEST
+shot picker_folder
+tap "Use this folder"
+tap Allow
+for i in 1 2 3; do                               # back in the game: copied, then the error that it is no game
+    sleep 5
+    shot after_$i
+    echo "after $i $(adb shell pidof $P)" | tee -a try/running.txt
+done
+adb shell run-as $P ls -laR files/kgb > try/files.txt 2>&1
 adb shell run-as $P cat files/error.txt > try/error.txt 2>&1
 true

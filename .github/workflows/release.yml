@@ -90,4 +90,4 @@ jobs:
         run: |
           PRE=""
           case "$GITHUB_REF_NAME" in *a*|*b*|*rc*) PRE="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" files/* --title "kgb-enhanced ${GITHUB_REF_NAME#v}" --notes-file tools/release/NOTES.md $PRE
+          gh release create "$GITHUB_REF_NAME" files/KGB-enhanced-* --title "kgb-enhanced ${GITHUB_REF_NAME#v}" --notes-file tools/release/NOTES.md $PRE

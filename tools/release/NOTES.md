@@ -1,5 +1,7 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.1: on Android, the screen no longer stays black after you choose the game's folder. If the app ever crashes, its next start shows what happened, for a photo to send. The Windows version plays the same as 0.2.0.
+
 New since 0.1.5:
 - **Redrawn**, a third graphics mode with the pictures drawn anew in all four chapters: rooms, people, portraits, objects and the travel pictures. Choose it in the settings > Graphics > Mode, or with Ctrl+G. Some pictures are still being improved.
 - **Android** (64-bit phones, Android 7 or later): the first version for phones. Tap to click, hold for a right click, drag to move the pointer or scroll a list, the back button for Esc.
@@ -8,6 +10,6 @@ Since the test version 0.2.0b1: the people of chapter 1 and of chapter 3's boat 
 
 **Windows:** unzip, copy your game's folder into the `KGB` folder, start `KGB.exe`.
 
-**Android:** put your unzipped game folder on the phone, open the `.apk` there and allow the install (Android warns because it isn't from the Play Store). The first start takes up to a minute to unpack the pictures; then choose the game's folder, which is copied into the app. The app needs about 500 MB plus your game. If you have 0.2.0b1, uninstall it first, which removes its saved games.
+**Android:** put your unzipped game folder on the phone, open the `.apk` there and allow the install (Android warns because it isn't from the Play Store). The first start takes up to a minute to unpack the pictures; then choose the game's folder, which is copied into the app. The app needs about 500 MB plus your game. If you have an earlier version of the app, uninstall it first, which removes its saved games.
 
 The Android version is new: it has been started on a simulated phone, but not played through on a real one. Reports are welcome.

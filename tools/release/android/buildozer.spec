@@ -6,7 +6,7 @@ version = {version}
 android.numeric_version = {number}
 source.dir = .
 source.include_exts = py,jpg,png,txt
-source.exclude_dirs = recipes,bin,.buildozer
+source.exclude_dirs = recipes,java,bin,.buildozer
 requirements = python3,pygame,pyjnius,android
 orientation = landscape
 fullscreen = 1
@@ -19,6 +19,7 @@ android.accept_sdk_license = True
 android.allow_backup = False
 p4a.branch = v2024.01.21
 p4a.local_recipes = ./recipes
+android.add_src = java
 
 [buildozer]
 log_level = 2

@@ -47,6 +47,18 @@ class Fingers(unittest.TestCase):
         self.assertEqual(self.feed(950, self.up), [])
 
 
+@unittest.skipIf(pygame is None, "pygame is not installed")
+class Screen(unittest.TestCase):
+    def test_the_game_goes_on_with_the_screen_the_folder_was_chosen_on(self):
+        pygame.display.init()
+        self.addCleanup(pygame.display.quit)
+        with mock.patch.object(pygame.display, "get_desktop_sizes", lambda: [(1080, 2340)]), \
+                mock.patch.dict(os.environ):
+            first = phone.open_screen()
+            self.assertEqual(first.get_height(), phone.HIGH)
+            self.assertIs(phone.open_screen(), first)
+
+
 class Cursor:
     def __init__(self, rows):
         self.rows, self.at = rows, -1

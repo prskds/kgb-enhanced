@@ -31,7 +31,7 @@ To play:
   2. Start {program}.
 {first}
 Enhanced graphics show the upscaled pictures; Classic is the game as it looked in 1992; Redrawn
-(not finished yet) has the pictures drawn anew. All are in this folder: there is nothing else to
+has the pictures drawn anew. All are in this folder: there is nothing else to
 download.
 
 Recording (Ctrl+R) needs {ffmpeg} in a folder named ffmpeg here.
