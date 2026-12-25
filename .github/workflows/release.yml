@@ -1,0 +1,78 @@
+# Builds the game for Windows and Android. A tag v... also makes a release of them (a version with
+# a, b or rc in it: a test release). No game files are used or included.
+name: release
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pygame==2.6.1 pyinstaller
+      - run: python tools/release/build.py
+      - name: The built program starts
+        shell: bash
+        run: ./dist/KGB/KGB --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: dist/KGB-enhanced-*
+          compression-level: 0
+          if-no-files-found: error
+  android:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake autopoint libtool libtool-bin libltdl-dev pkg-config cmake ninja-build zip unzip gettext libffi-dev libssl-dev zlib1g-dev
+          python -m pip install buildozer==1.5.0 "cython<3" setuptools
+      - run: python tools/release/build.py --android
+      - working-directory: dist/android
+        run: |
+          buildozer android debug > build.log 2>&1 || { grep -n -i "error" build.log | tail -n 40; tail -n 120 build.log; exit 1; }
+          VERSION=$(python -c "import sys; sys.path.insert(0, '../..'); import kgb; print(kgb.__version__)")
+          mv bin/*.apk "KGB-enhanced-$VERSION-android.apk"
+          ls -l *.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/android/KGB-enhanced-*.apk
+          compression-level: 0
+          if-no-files-found: error
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PRE=""
+          case "$GITHUB_REF_NAME" in *a*|*b*|*rc*) PRE="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" files/* --title "kgb-enhanced ${GITHUB_REF_NAME#v}" --notes-file tools/release/NOTES.md $PRE
