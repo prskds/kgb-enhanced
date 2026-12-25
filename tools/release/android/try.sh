@@ -19,14 +19,25 @@ def nodes():
     for node in re.findall(r"<node [^>]*>", ui):
         about = dict(re.findall(r'([\w-]+)="([^"]*)"', node))
         x0, y0, x1, y1 = map(int, re.findall(r"-?\d+", about["bounds"]))
-        if x1 > x0 and y1 > y0:
-            yield about, (x0, y0, x1, y1)
+        yield about, (x0, y0, x1, y1)
 
 
 def go(name):
     before = None
     for step in range(24):
-        seen = list(nodes())
+        every = list(nodes())
+        # the picker's own button says it has no size: TAB until it has the focus
+        flat = [about for about, b in every if about["text"].lower() == name.lower() and b[2] <= b[0]]
+        if flat:
+            key = "ENTER" if flat[0]["focused"] == "true" else "TAB"
+            print(name, "has no size ->", key, [(about["resource-id"], b) for about, b in every
+                                               if about["focused"] == "true"], flush=True)
+            adb("input", "keyevent", "KEYCODE_" + key)
+            time.sleep(4 if key == "ENTER" else 0.5)
+            if key == "ENTER":
+                return True
+            continue
+        seen = [(about, b) for about, b in every if b[2] > b[0] and b[3] > b[1]]
         goal = [b for about, b in seen if about["text"].lower() == name.lower()]
         focus = [b for about, b in seen if about["focused"] == "true"]
         focus = min(focus, key=lambda b: (b[2] - b[0]) * (b[3] - b[1])) if focus else None
