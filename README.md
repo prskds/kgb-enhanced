@@ -18,8 +18,8 @@ You choose how it looks, at any whole-number size your screen holds (960x600 and
 - **Enhanced** keeps the same game with upscaled graphics: every picture redrawn at four times the
   detail, sharper and cleaner, the text drawn at your screen's resolution, and smooth transitions
   between rooms, portraits and people coming and going.
-- **Redrawn** has the pictures drawn anew, with the originals as the guide. It isn't finished: some rooms
-  and people still look rough or show their Enhanced picture.
+- **Redrawn** has the pictures drawn anew, with the originals as the guide, in all four chapters. Some
+  pictures are still being improved.
 
 All three are in the one download, and you can switch between them in the settings (or with Ctrl+G) at any time.
 
@@ -68,14 +68,14 @@ left) > Graphics.
 
 If you have the older version with its separate redrawn-pictures download, you only need this one now.
 
-### Android (test version)
+### Android
 
-For 64-bit phones with Android 7 or later; new, and not played through yet. It is with the test release on the same
+For 64-bit phones with Android 7 or later; new, and not played through yet. It is with the Windows version on the same
 [Releases page](https://github.com/prskds/kgb-enhanced/releases), named `...-android.apk`.
 
 1. Put your unzipped game folder on the phone.
 2. Open the `.apk` on the phone and allow the install.
-3. At the first start, choose your game's folder. It is copied into the app.
+3. The first start takes up to a minute to unpack the pictures. Then choose your game's folder. It is copied into the app.
 
 Tap to click, hold for a right click, drag to move the pointer or scroll a list; the back button is Esc.
 

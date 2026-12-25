@@ -1,11 +1,13 @@
-A test version. The latest finished release is 0.1.5.
-
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
-New:
-- **Redrawn**, a third graphics mode with the pictures drawn anew. It isn't finished: some rooms and people still look rough or show their Enhanced picture. Choose it in the settings > Graphics > Mode, or with Ctrl+G.
+New since 0.1.5:
+- **Redrawn**, a third graphics mode with the pictures drawn anew in all four chapters: rooms, people, portraits, objects and the travel pictures. Choose it in the settings > Graphics > Mode, or with Ctrl+G. Some pictures are still being improved.
 - **Android** (64-bit phones, Android 7 or later): the first version for phones. Tap to click, hold for a right click, drag to move the pointer or scroll a list, the back button for Esc.
 
-**To install on Android:** put your unzipped game folder on the phone, open the `.apk` there and allow the install (Android warns because it isn't from the Play Store). At the first start, choose the game's folder; it is copied into the app. The app needs about 500 MB plus your game. A later test version may need this one uninstalled first, which removes its saved games.
+Since the test version 0.2.0b1: the people of chapter 1 and of chapter 3's boat are painted again so that they match each other, and the Android app no longer quits at the start (the first upload of 0.2.0b1 did).
 
-The Android version was built automatically and hasn't been run on a phone yet: reports are welcome.
+**Windows:** unzip, copy your game's folder into the `KGB` folder, start `KGB.exe`.
+
+**Android:** put your unzipped game folder on the phone, open the `.apk` there and allow the install (Android warns because it isn't from the Play Store). The first start takes up to a minute to unpack the pictures; then choose the game's folder, which is copied into the app. The app needs about 500 MB plus your game. If you have 0.2.0b1, uninstall it first, which removes its saved games.
+
+The Android version is new: it has been started on a simulated phone, but not played through on a real one. Reports are welcome.
