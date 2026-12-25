@@ -6,7 +6,7 @@ adb install apk/*.apk 2>&1 | tee try/install.txt
 adb logcat -c
 adb logcat -v time > try/logcat.txt &
 adb shell am start -n $P/org.kivy.android.PythonActivity
-for i in $(seq 1 24); do
+for i in $(seq 1 12); do
     sleep 10
     adb exec-out screencap -p > try/screen_$(printf %02d $i).png
     echo "$i $(adb shell pidof $P)" | tee -a try/running.txt

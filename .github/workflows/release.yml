@@ -61,6 +61,7 @@ jobs:
           VERSION=$(python -c "import sys; sys.path.insert(0, '../..'); import kgb; print(kgb.__version__)")
           mv bin/*.apk "KGB-enhanced-$VERSION-android.apk"
           ls -l *.apk
+          python "$GITHUB_WORKSPACE/tools/release/android/check_apk.py" *.apk
       - if: always()
         uses: actions/upload-artifact@v4
         with:
