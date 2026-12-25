@@ -11,7 +11,7 @@ import pygame  # noqa: E402
 
 from kgb import engine as E  # noqa: E402
 from kgb.display import Display  # noqa: E402
-from kgb.gamefiles import CONSPIRACY, find_game  # noqa: E402
+from kgb.gamefiles import BETA, CONSPIRACY, find_game  # noqa: E402
 
 CSP = find_game(CONSPIRACY)       # Conspiracy, the CD release (not in the repo)
 
@@ -64,6 +64,43 @@ class Welcome(unittest.TestCase):
         img = d.welcome_screen(eng, {"graphics": "enhanced", "music": "enhanced", "warnings": True, "hints": True},
                                {("music", "mt32")}, (150, 100))
         self.assertEqual(img.get_size(), (E.SCREEN_W, E.SCREEN_H))
+
+
+@unittest.skipUnless(find_game(BETA), "needs the beta copy (kgb_beta)")
+class BetaNotice(unittest.TestCase):
+    """The notice at each start with the beta. From the second start on it is the first screen
+    shown (issue 1: it needed what the Welcome screen had set up, and crashed without it)."""
+
+    def setUp(self):
+        pygame.init()
+        self.window = pygame.display.set_mode((960, 600))
+        self.eng = E.Engine(find_game(BETA), 1)
+
+    def notice(self, d, k):
+        """Show it, and click it away after the first frame."""
+        pygame.event.clear()
+        frames = []
+
+        def present(window, img, after=None):
+            frames.append(img)
+            if after:
+                after(window)
+            pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(9, 9), button=1))
+        self.assertTrue(E.beta_notice(self.eng, d, self.window, present, [k, 0, 0]))
+        self.assertTrue(frames)
+
+    def test_as_the_first_screen(self):
+        for k in (1, 3):
+            with self.subTest(k=k):
+                self.notice(Display(self.eng.game, animate=False), k)
+
+    def test_none_of_the_welcome_screens_text_is_left(self):
+        d = Display(self.eng.game, animate=False)
+        d.hires_k = 3
+        chosen = {"graphics": "classic", "music": "original", "warnings": True, "hints": True}
+        d.welcome_screen(self.eng, chosen, set(), (0, 0))
+        self.notice(d, 3)
+        self.assertEqual([op[1] for op in d._ops], [d.BETA_TITLE] + d.BETA_TEXT.splitlines())
 
 
 if __name__ == "__main__":

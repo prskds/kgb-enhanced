@@ -1,5 +1,7 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.2: with the beta copy of KGB, the game no longer stops with an error at its second start (on Android and Windows). In the Redrawn mode, many people in chapters 2 to 4 are painted again, to match their portraits and each other.
+
 New in 0.2.1: on Android, the screen no longer stays black after you choose the game's folder. If the app ever crashes, its next start shows what happened, for a photo to send. The Windows version plays the same as 0.2.0.
 
 New since 0.1.5:

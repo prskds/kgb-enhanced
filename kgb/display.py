@@ -1399,6 +1399,9 @@ class Display(Smooth):
 
     def beta_screen(self, eng):
         """The port's own notice at each start with the beta: what it holds."""
+        self._ops, self._cursor_layer, self._pointers = [], None, []   # may be the first screen
+        hires = getattr(self, "hires_k", 0) >= 2
+        self.small.defer = self.big.defer = self._defer if hires else None
         out = pygame.Surface((SCREEN_W, SCREEN_H))
         out.fill((0, 0, 0))
         self.notice(out, self.BETA_TITLE, self.BETA_TEXT, None)
