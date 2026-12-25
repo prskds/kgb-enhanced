@@ -6,6 +6,9 @@ on:
       run:
         description: "The release.yml run whose APK to try"
         required: true
+      api:
+        description: "Android version (30 also runs arm64 APKs)"
+        default: "30"
 permissions:
   contents: read
   actions: read
@@ -26,7 +29,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 33
+          api-level: ${{ inputs.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_5

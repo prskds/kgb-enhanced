@@ -2,7 +2,7 @@
 P=io.github.prskds.kgbenhanced
 mkdir -p try
 adb shell getprop ro.product.cpu.abilist | tee try/abis.txt
-adb install --abi arm64-v8a apk/*.apk 2>&1 | tee try/install.txt
+adb install apk/*.apk 2>&1 | tee try/install.txt
 adb logcat -c
 adb logcat -v time > try/logcat.txt &
 adb shell am start -n $P/org.kivy.android.PythonActivity

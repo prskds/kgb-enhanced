@@ -3,6 +3,10 @@
 name: release
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: "The APK's processor: arm64-v8a (phones) or x86_64 (a simulated phone)"
+        default: arm64-v8a
   push:
     tags: ["v*"]
 permissions:
@@ -45,7 +49,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y autoconf automake autopoint libtool libtool-bin libltdl-dev pkg-config cmake ninja-build zip unzip gettext libffi-dev libssl-dev zlib1g-dev
           python -m pip install buildozer==1.5.0 "cython<3" setuptools
-      - run: python tools/release/build.py --android
+      - run: |
+          python tools/release/build.py --android
+          sed -i "s/^android.archs = .*/android.archs = ${{ inputs.arch || 'arm64-v8a' }}/" dist/android/buildozer.spec
       - working-directory: dist/android
         run: |
           export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx6g"      # the pictures are one big file to it
