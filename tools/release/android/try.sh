@@ -2,21 +2,24 @@
 P=io.github.prskds.kgbenhanced
 mkdir -p try
 shot() { adb exec-out screencap -p > try/$1.png; }
-# tap TEXT : taps what shows that text (any case), if anything does
+# tap TEXT : taps what shows that text (any case), if anything does (the dump is not kept in /sdcard:
+# a new file there makes the picker load its list again, and the tap is lost)
 tap() {
-    adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
-    adb shell cat /sdcard/ui.xml > try/ui.xml
+    adb shell uiautomator dump /data/local/tmp/ui.xml > /dev/null 2>&1
+    adb shell cat /data/local/tmp/ui.xml > try/ui.xml
     XY=$(python3 - "$1" <<'PY'
 import re, sys
 for node in re.findall(r"<node [^>]*>", open("try/ui.xml", encoding="utf-8", errors="replace").read()):
     if re.search(r' text="%s"' % re.escape(sys.argv[1]), node, re.I):
         a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
-        print((a + c) // 2, (b + d) // 2)
-        break
+        if c > a and d > b:
+            print((a + c) // 2, (b + d) // 2)
+            break
 PY
 )
     echo "tap '$1': $XY" | tee -a try/taps.txt
-    [ -n "$XY" ] && adb shell input tap $XY
+    [ -n "$XY" ] || return 1
+    adb shell input tap $XY
     sleep 5
 }
 adb shell getprop ro.product.cpu.abilist | tee try/abis.txt
@@ -34,8 +37,10 @@ done
 adb shell input tap 1100 500                     # the first screen: opens the folder picker
 sleep 8
 shot picker
-tap Download
-tap KGBTEST
+for i in 1 2 3; do
+    tap Download
+    tap KGBTEST && break
+done
 shot picker_folder
 tap "Use this folder"
 tap Allow
