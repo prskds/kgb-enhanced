@@ -39,6 +39,7 @@ def go(name):
             continue
         seen = [(about, b) for about, b in every if b[2] > b[0] and b[3] > b[1]]
         goal = [b for about, b in seen if about["text"].lower() == name.lower()]
+        button = [about for about, b in seen if about["text"].lower() == name.lower() and about["clickable"] == "true"]
         focus = [b for about, b in seen if about["focused"] == "true"]
         focus = min(focus, key=lambda b: (b[2] - b[0]) * (b[3] - b[1])) if focus else None
         if not goal:
@@ -55,6 +56,8 @@ def go(name):
                 key = "DPAD_RIGHT"
             elif x < focus[0]:
                 key = "DPAD_LEFT"
+            elif button and button[-1]["focused"] != "true":
+                key = "TAB"                                  # the box round the button has it
             else:
                 key = "ENTER"
         print(name, "at", goal[-1:], "focus", focus, "->", key, flush=True)
