@@ -101,4 +101,15 @@ for i in 1 2 3; do                               # back in the game: copied, the
 done
 adb shell run-as $P ls -laR files/kgb > try/files.txt 2>&1
 adb shell run-as $P cat files/error.txt > try/error.txt 2>&1
+if ls update/*.apk; then                         # an update over it: is what the player has still there?
+    adb shell am force-stop $P
+    adb shell run-as $P sh -c "'mkdir -p files/kgb/saves; echo mine > files/kgb/saves/test.txt'"
+    adb install -r update/*.apk 2>&1 | tee try/update.txt
+    adb shell run-as $P cat files/kgb/saves/test.txt 2>&1 | tee -a try/update.txt
+    adb shell run-as $P ls files/kgb/game 2>&1 | tee -a try/update.txt
+    adb shell am start -n $P/org.kivy.android.PythonActivity
+    sleep 40
+    shot updated
+    adb shell run-as $P cat files/kgb/saves/test.txt 2>&1 | tee -a try/update.txt
+fi
 true

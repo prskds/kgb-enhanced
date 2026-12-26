@@ -86,11 +86,12 @@ DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "black", "graph
                    "remaster": True,    # Enhanced: the redrawn pictures (kgb/remaster.py)
                    "warnings": True,    # the port's one-time nudges (kgb/warnings.py)
                    "hints": True,       # the port's hints (kgb/hints.py): settings menu and H key
+                   "eye": False,        # a button that lights up what can be used (phones)
                    "welcomed": False}   # the first start's choice (look, music, help) is made
                                          # "enhanced" (stereo, doubled) or "original", or "mt32"
                                          # (shown as MIDI: the MT-32 tunes to a MIDI device)
 if ANDROID:                               # what a phone is fast enough for
-    DEFAULT_OPTIONS.update(ratio="normal", music="original")
+    DEFAULT_OPTIONS.update(ratio="normal", music="original", eye=True)
 MUSIC_DEVICES = ("enhanced", "original", "mt32")
 LOOK_NOTE_MS = 2000                    # how long Ctrl+G's note stays in the corner
 GRAPHICS = ("classic", "enhanced", "redrawn")   # enhanced: the port's own improvements, built up
@@ -140,6 +141,9 @@ def save_options(options):
 BUTTON_OUTLINES = [(5, 161, 62, 197), (69, 161, 126, 197), (138, 164, 203, 194), (215, 161, 251, 197),
                    (258, 178, 313, 197)]
 REWIND_BUTTON = BUTTON_OUTLINES[4]
+EYE_BUTTON = (296, 3, 317, 20)     # the port's own, on a phone: lights up what can be used
+SPOT_STEP = 3                      # how finely Engine.spots looks for it
+NEAR = 9                           # a tap this far beside a thing (1/320 of the picture) is on it
 # While rewinding the button is cursor bank frame 14 (@0x5c84: 48 x 12 at 262,182), split into
 # back and forward halves; edges inclusive.
 REWIND_FRAME, REWIND_AT = 13, (262, 182)          # index in the bank (frame 14 counted from 1)
@@ -1317,6 +1321,92 @@ class Engine(Hooks):
                                                       # and look there for what lies on it
         return self.target_of(z)
 
+    # ---- the port's own, for fingers: what can be used here, lit up (kgb/phone.py) ----
+    revealed = None      # [ms it began (set by Display), spots()] while everything is lit
+    _spots_kept = None
+    point_out = False    # a finger moves the pointer: what is under it is lit
+
+    def in_the_open(self):
+        """Nothing lies over the room or the inventory: no text, menu, list or question."""
+        return not (self.messages or self.menu or self.square or self.saves_view or self.found or
+                    self.rewind is not None or self.choice_box()) and self.mode != "map"
+
+    def spots(self):
+        """[(target, (x1, y1, x2, y2), name, points)] of what can be used here: as much of it as
+        can be clicked, not what someone stands in front of. The floor is left out."""
+        if not self.in_the_open():
+            return []
+        if self.mode == "inventory":
+            return [(t, r, self._spot_name(t), [((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)])
+                    for t, r in self.inventory_spots()]
+        here, camera = self._present(), self._camera_at_warehouse()
+        zones = [z for z in self.room.zones        # as zone_at has them, the front-most first
+                 if (not camera and self._standing(z, here) if z.character is not None else
+                     z.link is None or self._link_here(z.link))]
+        key = (self.chapter, self.room.number, camera, tuple(map(id, zones)),
+               tuple(self.vm.field(4, z.link, 8, True) if z.link is not None else 0 for z in zones))
+        if self._spots_kept and self._spots_kept[0] == key:
+            return self._spots_kept[1]                # (looked for once: a finger asks every frame)
+        seen = {}
+        for y in range(1, VIEW_H, SPOT_STEP):
+            row = [z for z in zones if z.y1 <= y < z.y2]
+            for x in range(1, SCREEN_W, SPOT_STEP) if row else ():
+                z = next((z for z in row if z.x1 <= x < z.x2), None)
+                if z is None:
+                    continue
+                if camera and z.link == WAREHOUSE_BUZZER:
+                    z = self.zone_at(x, y)
+                if self.target_of(z)[0] != V.ROOM:
+                    seen.setdefault(id(z), (z, []))[1].append((x, y))
+        out, named = [], set()
+        for z, points in seen.values():
+            t, xs, ys = self.target_of(z), [p[0] for p in points], [p[1] for p in points]
+            rect = (max(min(z.x1, min(xs)), min(xs) - SPOT_STEP), max(min(z.y1, min(ys)), min(ys) - SPOT_STEP),
+                    min(max(z.x2, max(xs) + 1), max(xs) + SPOT_STEP), min(max(z.y2, max(ys) + 1), max(ys) + SPOT_STEP))
+            out.append((t, rect, "" if t in named else self._spot_name(t), points))
+            named.add(t)                              # (a thing of two parts is named once)
+        self._spots_kept = key, out
+        return out
+
+    def _spot_name(self, t):
+        s = self.name(*t, article=False)
+        return "" if s == "it" else s[:1].upper() + s[1:]
+
+    def reveal(self):
+        """Light up all of it for a moment (the eye button, two fingers, F2)."""
+        spots = self.spots()
+        self.revealed = [None, spots] if spots else None
+
+    def lit(self, mouse):
+        """What is lit now: everything, or what the finger has the pointer on."""
+        if not self.in_the_open():
+            self.revealed = None
+        if self.revealed:
+            return self.revealed[1]
+        if self.point_out and mouse and mouse[1] < VIEW_H:
+            t = self.target_at(*mouse)
+            if t and t[0] != V.ROOM:
+                return [s for s in self.spots() if s[0] == t]
+        return []
+
+    def eye_button(self):
+        """Where the eye is (x1, y1, x2, y2), or None: in a corner where it hides nothing whole."""
+        if not self.options["eye"] or not self.in_the_open():
+            return None
+        return EYE_BUTTON
+
+    def near(self, x, y):
+        """Where a finger that came down at (x, y) meant: a finger is wide, so beside a thing
+        counts as on it."""
+        if y >= VIEW_H or self.mode or self.held or self.vm.carrying or not self.in_the_open():
+            return x, y
+        eye, t = self.eye_button(), self.target_at(x, y)
+        if t and t[0] != V.ROOM or eye and eye[0] <= x < eye[2] and eye[1] <= y < eye[3]:
+            return x, y
+        far, at = min((((px - x) ** 2 + (py - y) ** 2, (px, py)) for s in self.spots() for px, py in s[3]),
+                      default=(None, None))
+        return at if at and far <= NEAR ** 2 else (x, y)
+
     # ---- the inventory screen, the map, the middle slot ----
     def ob(self, n):
         """OB bank frame n (1-based), or None."""
@@ -1882,6 +1972,8 @@ class Engine(Hooks):
                  ("Release\t" + self.game.edition, n > 1,
                   self._copies_menu if n > 1 else self._game_settings_menu),
                  ("Folder\t" + self._rel(self.game.root), False, self._game_settings_menu)]
+        if ANDROID:
+            items.insert(2, ("Eye button\t" + ("On" if o["eye"] else "Off"), True, self._eye_menu))
         self.menu = ("Game settings", items)
 
     def _warnings_menu(self):
@@ -1891,6 +1983,10 @@ class Engine(Hooks):
     def _hints_menu(self):
         """The port's hints: the settings menu's first line and the H key."""
         self._choice("Hints", [("On (default)", True), ("Off", False)], "hints")
+
+    def _eye_menu(self):
+        """On a phone: the button that lights up what can be used (two fingers do it as well)."""
+        self._choice("Eye button", [("On (default)", True), ("Off", False)], "eye")
 
     def _copies_menu(self):
         """Settings > Game settings: the copies found; picking another restarts the game with it."""
@@ -2396,11 +2492,15 @@ class Engine(Hooks):
 
     menu_ratio = 1       # the menus', replies' and square's size against the picture's (Display.compose sets it)
 
+    menu_fixed = None    # on a phone, where it is bigger: the point it grows about (Display sets it)
+
     def menu_centre(self):
         """The middle of the menu or reply panel being shown, title bar and all; None if none."""
         box = self.choice_box()
         if not box:
             return None
+        if self.menu_fixed:
+            return self.menu_fixed
         x, y, w, h, header = box[:5]
         return x + w / 2, y + (h - (MENU_HEADER_H if header else 0)) / 2
 
@@ -2471,6 +2571,10 @@ class Engine(Hooks):
             return True
         if self.found_box():
             return self.found_click(*self.found_point(x, y))
+        self.revealed, eye = None, self.eye_button()
+        if eye and eye[0] <= x < eye[2] and eye[1] <= y < eye[3]:
+            self.reveal()
+            return True
         x, y = self.menu_point(x, y)
         back = self.choice_back()
         if back:
@@ -3299,7 +3403,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             elif ev.type == pygame.MOUSEMOTION:
                 mouse, display.pointer_fine = mouse_at(view, ev.pos), mouse_fine(view, ev.pos)
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
-                eng.click(*mouse)
+                eng.click(*(eng.near(*mouse) if ANDROID else mouse))
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 3:
                 eng.right_click(*mouse)
             elif ev.type == pygame.MOUSEWHEEL:
@@ -3336,6 +3440,8 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                         eng.menu = None
                     elif not eng.messages:
                         eng.mode = None if eng.mode == "inventory" else "inventory"
+                elif ev.key == pygame.K_F2:           # (two fingers on a phone)
+                    eng.reveal()
                 elif ev.key == pygame.K_F1:
                     eng.debug = not eng.debug
                 elif ev.key == pygame.K_PAGEUP:
@@ -3345,6 +3451,9 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                 elif (ch := chapter_cheat(ev.key, pygame.key.get_pressed()[pygame.K_c],
                                           eng.game.chapter_numbers())):
                     eng.load_chapter(ch)              # C + 1-4: start that chapter (debugging)
+        if ANDROID:
+            from .phone import pointing
+            eng.point_out = pointing()
         if eng.finished:                              # Quit, from the menu or the script (255)
             running = False
             fade[0] = (pygame.time.get_ticks(), False)

@@ -14,6 +14,7 @@ except ImportError:
     pygame = None
 
 from kgb import phone
+from kgb.gamefiles import BETA, CONSPIRACY, find_game
 
 
 @unittest.skipIf(pygame is None, "pygame is not installed")
@@ -45,6 +46,95 @@ class Fingers(unittest.TestCase):
         self.assertEqual([t for t, _ in out], [pygame.MOUSEMOTION, pygame.MOUSEWHEEL, pygame.MOUSEWHEEL])
         self.assertEqual(self.feed(900), [])
         self.assertEqual(self.feed(950, self.up), [])
+
+
+    def finger(self, n, kind=None):
+        return (kind or pygame.FINGERDOWN, dict(finger_id=n, touch_id=0, x=0, y=0, dx=0, dy=0))
+
+    def test_dragging_keeps_the_pointer_above_the_finger(self):
+        self.touch([pygame.event.Event(self.down[0], **self.down[1])], 0, 800)
+        move = pygame.event.Event(pygame.MOUSEMOTION, pos=(300, 400), rel=(1, 1), buttons=(1, 0, 0))
+        out = self.touch([move], 50, 800)
+        self.assertEqual(out[0].pos, (300, 400 - round(800 * phone.LIFT)))
+        self.assertTrue(self.touch.pointing)
+        self.feed(90, self.up)
+        self.assertTrue(self.touch.pointing)                         # lit until the next touch
+        self.feed(500, self.down)
+        self.assertFalse(self.touch.pointing)
+
+    def test_two_fingers_light_everything_and_click_nothing(self):
+        self.feed(0, self.finger(0), self.down)
+        out = self.touch([pygame.event.Event(self.finger(1)[0], **self.finger(1)[1])], 60, 800)
+        self.assertEqual([(e.type, e.key) for e in out], [(pygame.KEYDOWN, pygame.K_F2)])
+        self.assertEqual(self.feed(900), [])                         # nor a long press
+        self.assertEqual(self.feed(950, self.finger(1, pygame.FINGERUP), self.up,
+                                   self.finger(0, pygame.FINGERUP)), [])
+        self.feed(1000, self.finger(0), self.down)                   # and the next tap is a tap
+        self.assertEqual(self.feed(1050, self.up), [(pygame.MOUSEBUTTONDOWN, 1), (pygame.MOUSEBUTTONUP, 1)])
+
+
+GAME = find_game(CONSPIRACY) or find_game(BETA)
+
+
+@unittest.skipUnless(GAME and pygame, "needs a copy of the game")
+class WhatCanBeUsed(unittest.TestCase):
+    def setUp(self):
+        from kgb import display
+        from kgb.engine import Engine
+        pygame.init()
+        self.window = pygame.display.set_mode((1280, 800))
+        self.eng = Engine(GAME, 1)
+        self.eng.messages.clear()
+        self.eng.options.update(graphics="enhanced", eye=True)
+        self.d = display.Display(self.eng.game, animate=False)
+        self.d.hires_k = 4
+
+    def test_every_lit_thing_answers_where_it_is_lit(self):
+        rooms = 0
+        for n in range(1, self.eng.pack.room_count + 1):
+            try:
+                self.eng.enter(n)
+            except Exception:
+                continue
+            self.eng.messages.clear()
+            self.eng.menu = None
+            for t, (x1, y1, x2, y2), name, points in self.eng.spots():
+                for p in points:
+                    self.assertEqual(self.eng.target_at(*p), t)
+                    self.assertTrue(x1 <= p[0] < x2 and y1 <= p[1] < y2)
+            rooms += bool(self.eng.spots())
+        self.assertGreater(rooms, 30)
+
+    def test_the_eye_lights_up_and_a_tap_beside_a_thing_is_on_it(self):
+        x1, y1, x2, y2 = self.eng.eye_button()
+        self.eng.click((x1 + x2) // 2, (y1 + y2) // 2)
+        self.assertTrue(self.eng.revealed and self.eng.lit(None))
+        self.d.compose(self.eng, (1, 1), 1000)
+        self.d.draw_hires(self.window, 4, 0, 0)
+        self.d.compose(self.eng, (1, 1), 1000 + self.d.REVEAL_MS)
+        self.assertIsNone(self.eng.revealed)                         # it goes by itself
+        from kgb import vm as V
+        beside = [(x, y) for y in range(3, 146, 4) for x in range(3, 290, 4)
+                  if (self.eng.target_at(x, y) or (V.ROOM,))[0] == V.ROOM and self.eng.near(x, y) != (x, y)]
+        self.assertTrue(beside)
+        for at in beside[:40]:
+            self.assertNotEqual(self.eng.target_at(*self.eng.near(*at))[0], V.ROOM)
+        self.eng.options["eye"] = False
+        self.assertIsNone(self.eng.eye_button())
+
+    def test_bigger_menus_stay_on_the_screen_and_answer_where_they_are_drawn(self):
+        from kgb import display
+        with mock.patch.object(display, "BIGGER", True):
+            for open_menu in (self.eng.settings_menu, self.eng._game_settings_menu, self.eng._graphics_menu):
+                open_menu()
+                self.d.compose(self.eng, (1, 1), None)
+                r, (cx, cy) = self.eng.menu_ratio, self.eng.menu_centre()
+                self.assertGreater(r, 1)
+                for entry, _, _, (x, y, w, h) in self.eng.choice_box()[5]:
+                    sx, sy = cx + (x + w / 2 - cx) * r, cy + (y + h / 2 - cy) * r
+                    self.assertTrue(0 <= sx < 320 and 0 <= sy < 159)
+                    self.assertEqual(self.eng.choice_at(*self.eng.menu_point(int(sx), int(sy)))[0], entry)
+                self.eng.menu = None
 
 
 @unittest.skipIf(pygame is None, "pygame is not installed")

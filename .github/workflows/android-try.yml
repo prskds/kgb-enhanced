@@ -6,6 +6,9 @@ on:
       run:
         description: "The release.yml run whose APK to try"
         required: true
+      update:
+        description: "Another release.yml run, whose APK is then installed over it (optional)"
+        default: ""
       api:
         description: "Android version (30 also runs arm64 APKs)"
         default: "30"
@@ -22,6 +25,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.run }}
+      - if: inputs.update != ''
+        run: gh run download "$RUN" -n android -D update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.update }}
       - name: Let the emulator use the processor directly
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

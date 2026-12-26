@@ -77,7 +77,9 @@ For 64-bit phones with Android 7 or later; new, and not played through yet. It i
 2. Open the `.apk` on the phone and allow the install.
 3. The first start takes up to a minute to unpack the pictures. Then choose your game's folder. It is copied into the app.
 
-Tap to click, hold for a right click, drag to move the pointer or scroll a list; the back button is Esc.
+Tap to click, hold for a right click, drag to move the pointer (it stays above your finger) or scroll a list; the back
+button is Esc. The eye in the corner, or a tap with two fingers, lights up everything you can use for a moment, with its
+name. The eye can be turned off in the settings. On a computer, F2 does the same. Text and menus are a size bigger on phones.
 
 ### From the source code (any system with Python)
 

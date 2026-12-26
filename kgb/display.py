@@ -17,6 +17,7 @@ import zlib
 
 import pygame
 
+from . import ANDROID
 from .cryo import decompress_a
 from .pac import parse_bank
 from .smooth import LEAVE_MS, FRAME_MS, ROOMS, Smooth, ease, enhanced
@@ -146,6 +147,14 @@ def letter_px(k):
     picture's take `k`. The bigger the picture, the bigger the step down, always a whole number
     so the letters stay sharp: as the picture up to 4x, one less at 5x and 6x, then about 2/3."""
     return k if k < 5 else k - 1 if k < 7 else round(k * 0.69)
+
+
+BIGGER = ANDROID                          # a phone is small in the hand: speech and menus a step up
+
+
+def speech_px(k):
+    """letter_px for speech, narration and menus: on a phone one more than the picture's pixels."""
+    return k + 1 if BIGGER and k >= 3 else letter_px(k)
 
 
 class SmallerFont:
@@ -455,11 +464,41 @@ class Display(Smooth):
             cache[key] = pygame.image.frombuffer(t[2], (t[0], t[1]), "RGB").copy() if t else None
         return cache[key]
 
+    def _menu_ratio(self, eng):
+        """The size of menus, replies and the verbs' square against the picture's. On a phone they
+        are bigger than it, but not the lists that fill the screen, nor what would not fit."""
+        k = self.hires_k
+        ratio, eng.menu_fixed = speech_px(k) / k, None
+        if ratio <= 1:
+            return ratio
+        box = None
+        if eng.square:
+            f, (x, y) = eng.cursors[eng.square_frame()], eng.square
+            box = (x, y, f.w, f.h)
+        elif not eng.saves_view and eng.choice_box():
+            from .engine import MENU_HEADER_H
+            x, y, w, h, header = eng.choice_box()[:5]
+            box = (x, y - MENU_HEADER_H, w, h + MENU_HEADER_H) if header else (x, y, w, h)
+        if not box:
+            return 1
+        if box[2] * ratio > SCREEN_W or box[3] * ratio > STRIP_Y:
+            return 1
+        fixed = []                                    # the point it grows about: its middle, or as far
+        for at, size, room in ((box[0], box[2], SCREEN_W), (box[1], box[3], STRIP_Y)):   # off as keeps
+            c = at + size / 2                         # it on the screen
+            low, high = c - size * ratio / 2, c + size * ratio / 2
+            to = -low if low < 0 else room - high if high > room else 0
+            fixed.append(c - to / (ratio - 1))
+        if eng.square:                                # (that one stays about its middle)
+            return ratio if fixed == [box[0] + box[2] / 2, box[1] + box[3] / 2] else 1
+        eng.menu_fixed = tuple(fixed)
+        return ratio
+
     def compose(self, eng, mouse=None, now=None):
         """The frame at time `now` (ms; None for a still: effects are not played), with the
         port's notices over it."""
         self._clock_now = now
-        self._prev_ops = self.__dict__.get("_ops") or []   # the last frame's text (the unroll)
+        self._prev_ops = [op for op in self.__dict__.get("_ops") or [] if op[5] not in ("spots", "eye")]
         self._ops, self._cursor_layer, self._pointers = [], None, []
         self._underlays, self._shades, self._frame, self._glow = [], [], None, None
         self._row_layer = None                     # the blind's new rows, redrawn (_under_unroll)
@@ -467,7 +506,7 @@ class Display(Smooth):
         self._blend, self._outline, self._dim = None, None, 1.0
         self._softly = self._soft_on(eng, now)     # Enhanced: smooth.py's transitions
         hires = getattr(self, "hires_k", 0) >= 2
-        eng.menu_ratio = letter_px(self.hires_k) / self.hires_k if hires else 1
+        eng.menu_ratio = self._menu_ratio(eng) if hires else 1
         self.small.defer = self.big.defer = self._defer if hires else None
         if hires:
             self._cursor_layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
@@ -480,6 +519,7 @@ class Display(Smooth):
             self._last = out.copy()                   # a game loaded from it rolls down over it
         else:
             out = self._compose(eng, mouse, now)
+            self._show_spots(out, eng, mouse, now)
         if now is not None:
             self._prev_rm = self._rm_snapshot()       # for a mesh from this frame to the next
         if now is not None and now < eng.quit_prompt:
@@ -1117,16 +1157,19 @@ class Display(Smooth):
         self._ops.append((font, text, x, y, tuple(colour[:3]), style))
         return True
 
-    def speech_font(self):
+    def speech_font(self, text=None, width=0, room=0):
         """The letters of speech and narration: smaller than the picture's pixels at the big
         resolutions (Enhanced; letter_px), else the game's own."""
         k = getattr(self, "hires_k", 0)
-        if not self.big.defer or letter_px(k) == k:
+        if not self.big.defer or speech_px(k) == k:
             return self.big
         fonts = self.__dict__.setdefault("_smaller", {})
         if k not in fonts:
-            fonts[k] = SmallerFont(self.big, letter_px(k), k, lambda op: self._ops.append(op))
-        return fonts[k]
+            fonts[k] = SmallerFont(self.big, speech_px(k), k, lambda op: self._ops.append(op))
+        font = fonts[k]
+        if font.ratio > 1 and text is not None and len(font.wrap(text, width)) * font.h > room:
+            return self.big
+        return font
 
     def hires_text(self, font, text, colour, style, k):
         """The text at k times, the letters still blocky. bold: strokes k//4 screen pixels
@@ -1224,11 +1267,103 @@ class Display(Smooth):
             if style == "icon":
                 self._draw_icon(window, font, x, y, k, ox, oy, alpha)
                 continue
+            if style == "spots":
+                self._draw_spots(window, font["spots"], k, ox, oy, alpha * font["level"])
+                continue
+            if style == "eye":
+                self._draw_eye(window, font, k, ox, oy, alpha)
+                continue
             img, m = self.hires_text(font, text, colour, style, k)
             if alpha < 255:
                 img = img.copy()
                 img.set_alpha(alpha)
             window.blit(img, (round(ox + x * k) - m, round(oy + y * k) - m))
+
+    # ---- for fingers: what can be used, lit up with its name (Engine.lit), and the eye ----
+    REVEAL_MS, REVEAL_FADE_MS = 2600, 350
+    SPOT = (255, 214, 120)
+
+    def _show_spots(self, out, eng, mouse, now):
+        """Over the finished frame, or kept for the screen where the text is."""
+        busy = now is not None and eng.playing(now) or self._zoom
+        lit, level = ([], 0) if busy else (eng.lit(mouse), 1.0)
+        if eng.revealed and lit and now is not None:
+            if eng.revealed[0] is None:
+                eng.revealed[0] = now
+            left = eng.revealed[0] + self.REVEAL_MS - now
+            level = max(0.0, min(1.0, (now - eng.revealed[0]) / 120 + 0.2, left / self.REVEAL_FADE_MS))
+            if left <= 0:
+                eng.revealed, lit = None, []
+        eye = None if busy else eng.eye_button()
+        if self._cursor_layer is not None:
+            if eye:
+                self._ops.append((eye, "", 0, 0, None, "eye"))
+            if lit:
+                self._ops.append(({"spots": lit, "level": level}, "", 0, 0, None, "spots"))
+            return
+        if eye:
+            self._draw_eye(out, eye, 1, 0, 0, 255)
+        if lit:
+            self._draw_spots(out, lit, 1, 0, 0, 255 * level)
+
+    def _draw_spots(self, window, spots, k, ox, oy, alpha):
+        from .engine import VIEW_H
+        for _, (x1, y1, x2, y2), _, _ in spots:
+            w, h, line = (x2 - x1) * k, (y2 - y1) * k, max(1, k // 2)
+            box = pygame.Surface((w, h), pygame.SRCALPHA)
+            pygame.draw.rect(box, self.SPOT + (round(alpha * 0.16),), (0, 0, w, h), border_radius=3 * k)
+            for i, part in ((0, 0.35), (line, 0.9)):     # a soft edge, then the line
+                pygame.draw.rect(box, self.SPOT + (round(alpha * part),), (i, i, w - 2 * i, h - 2 * i), line,
+                                 border_radius=3 * k)
+            window.blit(box, (ox + x1 * k, oy + y1 * k))
+        taken = []
+        for _, (x1, y1, x2, y2), name, _ in sorted(spots, key=lambda s: s[1][1]):
+            if not name:
+                continue
+            img, m = self.hires_text(self.small, name, (255, 240, 200), "edge", k)
+            w, h = img.get_width() - 2 * m, img.get_height() - 2 * m
+            x = max(k, min(SCREEN_W * k - w - k, (x1 + x2) * k // 2 - w // 2))
+            y = (y1 + y2) * k // 2 - h // 2
+            if len(spots) == 1:                       # the pointer is on it: beside it, then
+                y = y1 * k - h - 2 * k if y1 * k > h + 3 * k else y2 * k + 2 * k
+            y = max(k, min((VIEW_H - 1) * k - h, y))
+            here = pygame.Rect(x - k, y - k, w + 2 * k, h + 2 * k)
+            for step in (0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5):    # not over another name
+                there = here.move(0, step * (h + 2 * k))
+                if there.collidelist(taken) < 0 and there.top >= 0 and there.bottom <= VIEW_H * k:
+                    here = there
+                    break
+            taken.append(here)
+            if alpha < 255:
+                img = img.copy()
+                img.set_alpha(round(alpha))
+            window.blit(img, (ox + here.x + k - m, oy + here.y + k - m))
+
+    def _draw_eye(self, window, rect, k, ox, oy, alpha):
+        """The eye: a round-cornered dark plate, half seen through, with an eye on it."""
+        w, h = (rect[2] - rect[0]) * k, (rect[3] - rect[1]) * k
+        made = self.__dict__.setdefault("_eyes", {})
+        if (w, h) not in made:
+            n = 4                                     # drawn 4 times as big, then made smooth
+            big = pygame.Surface((w * n, h * n), pygame.SRCALPHA)
+            big.fill(PANEL_LIGHT + (0,))
+            pygame.draw.rect(big, (16, 12, 12, 150), big.get_rect(), border_radius=h * n // 4)
+            cx, cy, r = w * n // 2, h * n // 2, w * n * 11 // 20
+            lid = pygame.Surface(big.get_size(), pygame.SRCALPHA)
+            up, low = lid.copy(), lid.copy()           # where two circles meet
+            pygame.draw.circle(up, (255, 255, 255, 255), (cx, cy + r * 3 // 5), r)
+            pygame.draw.circle(low, (255, 255, 255, 255), (cx, cy - r * 3 // 5), r)
+            up.blit(low, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            white = pygame.mask.from_surface(up).to_surface(setcolor=PANEL_LIGHT + (235,), unsetcolor=(0, 0, 0, 0))
+            big.blit(white, (0, 0))
+            pygame.draw.circle(big, (40, 26, 22, 255), (cx, cy), h * n // 6)
+            pygame.draw.circle(big, self.SPOT + (255,), (cx, cy), h * n // 6, h * n // 24)
+            made[w, h] = pygame.transform.smoothscale(big, (w, h))
+        img = made[w, h]
+        if alpha < 255:
+            img = img.copy()
+            img.set_alpha(alpha)
+        window.blit(img, (ox + rect[0] * k, oy + rect[1] * k))
 
     # ---- the port's first start: the music and the look, chosen before anything plays ----
     WELCOME_TOGGLE = "toggle"                          # a button that turns its setting on and off
@@ -2134,7 +2269,7 @@ class Display(Smooth):
             y += big.h
 
     def message(self, surf, eng, msg):
-        who, big = getattr(msg, "speaker", 0), self.speech_font()
+        who, big = getattr(msg, "speaker", 0), self.speech_font(msg, 190, VIEW_H - 48)
         if who == 0:                                  # narration: red, around y 51
             lines = big.wrap(msg, 200)
             w = math.ceil(max(big.width(l) for l in lines)) + 20
@@ -2287,7 +2422,7 @@ class Display(Smooth):
             self._choices(layer, eng, mouse)
         finally:
             text, self._ops = self._ops, before
-        self._put_layer(layer, text, letter_px(self.hires_k), eng.menu_centre())
+        self._put_layer(layer, text, round(self.hires_k * eng.menu_ratio), eng.menu_centre())
 
     def _icon(self, eng, frame, px):
         """An object's picture for the screen, px screen pixels a pixel: the redrawn one when
@@ -2307,7 +2442,7 @@ class Display(Smooth):
 
     def _put_icons(self, eng, pics):
         """The inventory's items, each smaller about its own middle."""
-        px = letter_px(self.hires_k)
+        px = round(self.hires_k * eng.menu_ratio)
         for f, x, y in pics:
             img = self._icon(eng, f, px)
             if img is not None:
@@ -2464,6 +2599,7 @@ class Display(Smooth):
         screen resolution, on a layer of its own that goes over that text."""
         if getattr(self, "_cursor_layer", None) is not None:
             surf = self._cursor_layer
+        self._point_px = self._pointer_px(eng) if self._cursor_layer is not None else None
         self._pinned = bool(eng.square)               # its middle stays where it was opened
         if eng.square:
             img, (sx, sy) = self.sprite(eng, eng.cursors, eng.square_frame()).copy(), eng.square
@@ -2478,23 +2614,27 @@ class Display(Smooth):
             x, y = x - img.get_width() // 2, y - img.get_height() // 2
         big = None
         if bank is eng.objects and self._cursor_layer is not None and self.__dict__.get("_rm_active"):
-            big = self._icon(eng, bank[idx], letter_px(self.hires_k))   # the item in hand, redrawn
+            big = self._icon(eng, bank[idx], self._pointer_px(eng))   # the item in hand, redrawn
         self._point(surf, img, (x, y), mouse, big=big)
 
-    _pinned = False
+    _pinned, _point_px = False, None
+
+    def _pointer_px(self, eng):
+        k = self.hires_k
+        return round(k * eng.menu_ratio) if eng.square else speech_px(k)
 
     def _point(self, surf, img, at, anchor, moves=True, big=None):
         """A piece of the pointer at `at`; at the big resolutions it is kept for the screen, drawn
         smaller about `anchor`, by the same steps as the text (letter_px). `moves`: with the
         mouse, in the screen's pixels. `big`: the piece as the screen gets it (a redrawn item)."""
         k = getattr(self, "hires_k", 0)
-        if self._cursor_layer is None or letter_px(k) == k and big is None:
+        if self._cursor_layer is None or (self._point_px or letter_px(k)) == k and big is None:
             surf.blit(img, at)
         else:
             self._pointers.append((img, at, anchor, moves, big))
 
     def _draw_pointers(self, window, k, ox, oy, alpha):
-        px, parts = letter_px(k), []
+        px, parts = self._point_px or letter_px(k), []
         for img, (x, y), (ax, ay), moves, big in self._pointers:
             if big is None:
                 big = pygame.transform.scale(img, (img.get_width() * px, img.get_height() * px))

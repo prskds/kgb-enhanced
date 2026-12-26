@@ -1,8 +1,9 @@
 """The game on Android: touches as the mouse, choosing the folder with the player's copy of the
 game, and the process that renders the music.
 
-Tap: click. Hold still for half a second: right click. Drag: move the pointer without clicking (in
-a menu or a list, scroll it). The phone's back button: Esc.
+Tap: click. Hold still for half a second: right click. Drag: move the pointer without clicking, a
+little above the finger so that it can be seen, with what it is on lit up (in a menu or a list,
+scroll it). Two fingers: everything that can be used lights up. The phone's back button: Esc.
 
 The program is unpacked by the APK into its own folder (kgb.ROOT, with the pictures' patches),
 which an update replaces; the player's copy, the saved games and the settings are in kgb.HOME,
@@ -15,6 +16,7 @@ import time
 
 HOLD_MS = 450                             # a finger still for this long: right click
 SLOP = 40                                 # it moved: more than 1/40 of the screen's height
+LIFT = 0.11                               # dragging: the pointer this far above the finger (x height)
 STEP = 14                                 # dragging 1/14 of the height: one step of the wheel
 SKIP = (".BGF",)                          # Conspiracy's full-motion video: large, and not played
 os.environ.setdefault("SDL_ANDROID_TRAP_BACK_BUTTON", "1")   # the back button comes as a key
@@ -27,22 +29,41 @@ class Touch:
     def __init__(self):
         self.at = None                    # where the finger came down, None when it is up
         self.since, self.moved, self.held, self.step_y = 0, False, False, 0
+        self.fingers, self.both, self.pointing = set(), False, False
 
     def __call__(self, events, now, height):
         import pygame
         E, out = pygame.event.Event, []
         for ev in events:
-            if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+            if ev.type == pygame.FINGERDOWN:
+                self.fingers.add(ev.finger_id)
+                if len(self.fingers) == 2 and not self.held:
+                    self.at, self.both, self.pointing = None, True, False      # neither is a tap
+                    out.append(E(pygame.KEYDOWN, key=pygame.K_F2, mod=0, unicode=""))
+            elif ev.type in (pygame.FINGERUP, pygame.WINDOWFOCUSLOST):
+                self.fingers.discard(getattr(ev, "finger_id", None))
+                if ev.type == pygame.WINDOWFOCUSLOST:
+                    self.fingers.clear()
+                    out.append(ev)
+                self.both = self.both and bool(self.fingers)
+            elif self.both and ev.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
+                pass                                  # until both have left
+            elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
                 self.at, self.since, self.moved, self.held = ev.pos, now, False, False
+                self.pointing = False
                 self.step_y = ev.pos[1]
                 out.append(E(pygame.MOUSEMOTION, pos=ev.pos, rel=(0, 0), buttons=(0, 0, 0)))
             elif ev.type == pygame.MOUSEMOTION:
                 if self.at and max(abs(ev.pos[0] - self.at[0]), abs(ev.pos[1] - self.at[1])) > height / SLOP:
-                    self.moved = True
+                    self.moved = self.pointing = not self.held
+                if self.at and self.moved:
+                    ev = E(pygame.MOUSEMOTION, pos=(ev.pos[0], max(0, round(ev.pos[1] - height * LIFT))),
+                           rel=ev.rel, buttons=ev.buttons, finger=ev.pos)
                 out.append(ev)
                 step = max(1, height // STEP)
-                while self.at and self.moved and abs(ev.pos[1] - self.step_y) >= step:
-                    down = ev.pos[1] > self.step_y           # what is under it goes along
+                y = getattr(ev, "finger", ev.pos)[1]
+                while self.at and self.moved and abs(y - self.step_y) >= step:
+                    down = y > self.step_y           # what is under it goes along
                     self.step_y += step if down else -step
                     out.append(E(pygame.MOUSEWHEEL, x=0, y=1 if down else -1, flipped=False))
             elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1:
@@ -67,6 +88,11 @@ def events():
     """pygame.event.get(), for a finger."""
     import pygame
     return _touch(pygame.event.get(), pygame.time.get_ticks(), pygame.display.get_surface().get_height())
+
+
+def pointing():
+    """The finger moves the pointer, or did last: what it is on stays lit until the next touch."""
+    return _touch.pointing
 
 
 def open_screen():

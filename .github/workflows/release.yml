@@ -62,6 +62,23 @@ jobs:
           mv bin/*.apk "KGB-enhanced-$VERSION-android.apk"
           ls -l *.apk
           python "$GITHUB_WORKSPACE/tools/release/android/check_apk.py" *.apk
+      - name: Sign it with the project's own key, so that a phone takes it as an update
+        working-directory: dist/android
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CERTIFICATE: fcd914736a3bb731c75d1297765c15db1a809398e04b4f9c968b08f8e3c237b0
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "No key here (a copy of the project): the APK keeps the build's own signature."
+            [ "$GITHUB_REPOSITORY" != prskds/kgb-enhanced ]; exit
+          fi
+          SIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/key.p12"
+          "$SIGNER" sign --ks "$RUNNER_TEMP/key.p12" --ks-type PKCS12 --ks-pass env:PASSWORD --v4-signing-enabled false *.apk
+          rm "$RUNNER_TEMP/key.p12"
+          "$SIGNER" verify --print-certs *.apk | tee certs.txt
+          grep -q "SHA-256 digest: $CERTIFICATE" certs.txt      # another key: no phone could update
       - if: always()
         uses: actions/upload-artifact@v4
         with:
