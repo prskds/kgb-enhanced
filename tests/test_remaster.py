@@ -9,6 +9,7 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame  # noqa: E402
 
+from kgb.display import slanted  # noqa: E402
 from kgb.gamefiles import CONSPIRACY, find_game  # noqa: E402
 
 CSP = find_game(CONSPIRACY)       # Conspiracy, the CD release (not in the repo)
@@ -753,6 +754,22 @@ class TalkingAhead(unittest.TestCase):
         demand, _ = play(False)
         self.assertEqual(ahead, demand)
         self.assertEqual(late, 0)
+
+
+class Slants(unittest.TestCase):
+    """The doubled pixels of a thin letter's slants are left out, so that they are no steps."""
+
+    def test_steps_become_slants(self):
+        def rows(*r):
+            return [[c == "#" for c in x] for x in r]
+        y = rows("#...#", "##.##", ".###.", "..#..", "..#..")
+        self.assertEqual(slanted(y), rows("#...#", ".#.#.", "..#..", "..#..", "..#.."))
+        x = rows("#...#", "##.##", ".###.", "..#..", ".###.", "##.##", "#...#")
+        self.assertEqual(slanted(x), slanted(x)[::-1])
+        self.assertEqual(slanted(rows("...##", "..##.", ".##..", "##...")),
+                         rows("...##", "..#..", ".#...", "##..."))
+        for same in (rows("#...#", "#...#", "#####", "#...#"), rows("##", "##", "##")):
+            self.assertEqual(slanted(same), same)
 
 
 if __name__ == "__main__":

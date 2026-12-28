@@ -4,6 +4,7 @@ New in 0.2.6:
 - **Redrawn, people:** everyone in the game is as sharp as the room around them. Before, faces and clothes looked a little blurred, most of all in the bar and the corridors of Kursk Street.
 - **Redrawn, portraits:** Golitsin's guard and Uncle Vanya are painted again.
 - **Redrawn, Golitsin's office:** the transistor radio looks like a radio, no longer like a stack of books.
+- **Redrawn, text:** the slants of Y, V, X, K and 7 are straight strokes, without steps.
 
 New in 0.2.5:
 - **Redrawn, portraits:** all of the close-up portraits are worked over or painted again, so that they look like one set, and closer to the characters of the original game.

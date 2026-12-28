@@ -72,10 +72,34 @@ def _runs(row):
     return out
 
 
+def slanted(rows):
+    """A thin letter's rows without the doubled pixels of its slants (Y, V, X, K, 7): where a
+    stroke goes sideways and down at once only one pixel is kept, in a letter with two mirrored
+    slants the one nearer the middle."""
+    on = {(y, x) for y, row in enumerate(rows) for x, p in enumerate(row) if p}
+    gone = set()
+    for y, row in enumerate(rows):
+        runs, n = _runs(row), len(row)
+        mirrored = len(runs) == 2 and [*row] == [*row][::-1]
+        for a, b in runs:
+            up, down = ([(v, x) in on for x in range(a, b)] for v in (y - 1, y + 1))
+            ends = [True] + [False] * (b - a - 2) + [True]
+            if b - a in (3, 4) and ends in (up, down) and [not e for e in ends] in (up, down):
+                gone |= {(y, a), (y, b - 1)}           # two strokes meet
+            elif b - a == 2 and sorted((up, down)) == [[False, True], [True, False]]:
+                if mirrored:
+                    gone.add((y, a if a + b < n else b - 1))
+                else:
+                    gone.add((y, a if up[0] else b - 1))
+    return [[bool(p) and (y, x) not in gone for x, p in enumerate(row)] for y, row in enumerate(rows)]
+
+
 def strokes(rows, px, stem=1):
     """A letter of the game's (rows of set pixels) as clean strokes at px screen pixels a letter
     pixel, white on clear: a bar keeps its height, its corners a little cut, and a stroke up to
     `stem` pixels wide goes from row to row in a straight line instead of steps."""
+    if stem == 1:
+        rows = slanted(rows)
     n = 6                                              # drawn this much bigger, then brought down
     z, half, white = px * n, px * n / 2, (255, 255, 255)
     s = pygame.Surface((len(rows[0]) * z, len(rows) * z), pygame.SRCALPHA)
