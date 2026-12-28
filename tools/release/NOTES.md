@@ -1,9 +1,16 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.4:
+- **Redrawn, all of it new:** every picture in the four chapters is drawn again in one style: rooms, people, portraits, objects, the panel, the maps, the opening and the credits. Each person looks the same wherever you meet them, and like their portrait.
+- **Redrawn, text:** the game's own letters as clean strokes, sharp at any size.
+- **Redrawn, movement:** people keep a clean outline while they walk and when they stand behind furniture.
+- The pointer no longer stutters while someone talks.
+- In chapter 2, Rita asks who you are as soon as you talk to her in the cell.
+
 New in 0.2.3:
 - **Android, finding things:** the eye in the corner, or a tap with two fingers, lights up everything you can use for a moment, with its name (F2 on a computer). The pointer stays above your finger while you drag, and a tap just beside something counts. The eye can be turned off in the settings.
 - **Android, reading:** text and menus are a size bigger.
-- **Android, updates:** from this version on, a new version installs over the old one and keeps your saved games. **This once, uninstall the earlier version first, which removes its saved games.**
+- **Android, updates:** from this version on, a new version installs over the old one and keeps your saved games. Coming from a version before 0.2.3, uninstall that one first, which removes its saved games.
 - **Redrawn:** Uncle Vanya and his helper, the people in the Kursk Street bar and flat, and several rooms are painted again; figures that only the beta copy has are now redrawn too.
 
 New in 0.2.2: with the beta copy of KGB, the game no longer stops with an error at its second start (on Android and Windows). In the Redrawn mode, many people in chapters 2 to 4 are painted again, to match their portraits and each other.
@@ -11,7 +18,7 @@ New in 0.2.2: with the beta copy of KGB, the game no longer stops with an error 
 New in 0.2.1: on Android, the screen no longer stays black after you choose the game's folder. If the app ever crashes, its next start shows what happened, for a photo to send. The Windows version plays the same as 0.2.0.
 
 New since 0.1.5:
-- **Redrawn**, a third graphics mode with the pictures drawn anew in all four chapters: rooms, people, portraits, objects and the travel pictures. Choose it in the settings > Graphics > Mode, or with Ctrl+G. Some pictures are still being improved.
+- **Redrawn**, a third graphics mode with the pictures drawn anew in all four chapters: rooms, people, portraits, objects and the travel pictures. Choose it in the settings > Graphics > Mode, or with Ctrl+G.
 - **Android** (64-bit phones, Android 7 or later): the first version for phones. Tap to click, hold for a right click, drag to move the pointer or scroll a list, the back button for Esc.
 
 Since the test version 0.2.0b1: the people of chapter 1 and of chapter 3's boat are painted again so that they match each other, and the Android app no longer quits at the start (the first upload of 0.2.0b1 did).

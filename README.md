@@ -18,8 +18,7 @@ You choose how it looks, at any whole-number size your screen holds (960x600 and
 - **Enhanced** keeps the same game with upscaled graphics: every picture redrawn at four times the
   detail, sharper and cleaner, the text drawn at your screen's resolution, and smooth transitions
   between rooms, portraits and people coming and going.
-- **Redrawn** has the pictures drawn anew, with the originals as the guide, in all four chapters. Some
-  pictures are still being improved.
+- **Redrawn** has the pictures drawn anew, with the originals as the guide, in all four chapters.
 
 All three are in the one download, and you can switch between them in the settings (or with Ctrl+G) at any time.
 
