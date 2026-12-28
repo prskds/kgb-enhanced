@@ -1,5 +1,10 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.6:
+- **Redrawn, people:** everyone in the game is as sharp as the room around them. Before, faces and clothes looked a little blurred, most of all in the bar and the corridors of Kursk Street.
+- **Redrawn, portraits:** Golitsin's guard and Uncle Vanya are painted again.
+- **Redrawn, Golitsin's office:** the transistor radio looks like a radio, no longer like a stack of books.
+
 New in 0.2.5:
 - **Redrawn, portraits:** all of the close-up portraits are worked over or painted again, so that they look like one set, and closer to the characters of the original game.
 - **Redrawn, people:** everyone standing or walking in a room has a soft shadow on the floor.
