@@ -3,8 +3,9 @@
 New in 0.2.4:
 - **Redrawn, all of it new:** every picture in the four chapters is drawn again in one style: rooms, people, portraits, objects, the panel, the maps, the opening and the credits. Each person looks the same wherever you meet them, and like their portrait.
 - **Redrawn, text:** the game's own letters as clean strokes, sharp at any size.
-- **Redrawn, movement:** people keep a clean outline while they walk and when they stand behind furniture.
-- The pointer no longer stutters while someone talks.
+- **Redrawn, people:** everyone has one clean, even outline, standing, walking, behind furniture and in front of each other.
+- The pointer no longer stutters while someone talks, and moves more smoothly in crowded places such as the boat of chapter 3.
+- In chapter 3, the bottle of rum can be thrown into the water to lure the mechanic away. Before, it was only "dropped".
 - In chapter 2, Rita asks who you are as soon as you talk to her in the cell.
 
 New in 0.2.3:

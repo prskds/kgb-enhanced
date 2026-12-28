@@ -765,7 +765,7 @@ class Display(Smooth):
         cx1, cy1, cx2, cy2 = R.clip
         mans = {i for i, _ in people}
         behind = None                                 # Redrawn: the room and who is drawn so far
-        if self.__dict__.get("_look_new") and hires is not None and len(people) > 1:
+        if self.__dict__.get("_look_new") and hires is not None:
             behind, wall = hires.copy(), self._room_hires(eng, room)
         for i, p in people:
             tile = sprite_surface(pack, p, eng.pal)
@@ -796,6 +796,12 @@ class Display(Smooth):
             big = pygame.transform.flip(big, p.hflip, p.vflip)
             big = big.subsurface(((x1 - p.x) * 4, (y1 - p.y) * 4, w * 4, h * 4))
             drawn = self._drawn_on(big, w, h) if where else None
+            solid = None
+            if behind is not None:                    # its soft edge on what is really behind it
+                solid = pygame.mask.from_surface(big.convert_alpha(), 127)
+                on = behind.subsurface((x1 * 4, y1 * 4, w * 4, h * 4)).convert_alpha()
+                on.blit(big, (0, 0))
+                big = on
             front = self._patches().front(tile, **where) if where and hires is not None else None
             edge = None
             if front is not None:                     # a fine edge to what stands in front
@@ -822,7 +828,7 @@ class Display(Smooth):
                             allow.set_at((xx, yy))
             rect = (x1, y1, w, h)
             if behind is not None:
-                big = self._over_people(big, whole, wall, behind, x1, y1)
+                big = self._over_people(big, whole, wall, behind, x1, y1, solid)
             out.append((exp.subsurface(rect).copy(), big, (x1, y1), dark, allow,
                         lit.subsurface(rect).copy()))
         return out
@@ -870,10 +876,11 @@ class Display(Smooth):
         return big, near
 
     @staticmethod
-    def _over_people(big, whole, wall, behind, x, y):
+    def _over_people(big, whole, wall, behind, x, y, solid=None):
         """A figure redrawn for its room has the room's wall in the strip where the original was
-        wider. Where somebody stands behind it, that strip shows them, not the wall. Returns the
-        picture and adds it to `behind` (the room at 4x with the people drawn so far)."""
+        wider. Where somebody stands behind it, that strip shows them, not the wall. (One that
+        leaves some of its game pixels clear, see `solid`, has an edge of its own and no strip.)
+        Returns the picture and adds it to `behind` (the room at 4x with the people drawn so far)."""
         w, h = big.get_size()
         at = (x * 4, y * 4)
         ours, back = wall.subsurface(at + (w, h)).convert(24), behind.subsurface(at + (w, h))
@@ -881,6 +888,8 @@ class Display(Smooth):
         same = pygame.mask.from_threshold(ours, (0, 0, 0), (2, 2, 2, 255), back.convert(24))
         someone = full.copy()
         someone.erase(same, (0, 0))                   # where the people so far have changed it
+        if solid and full.count() - full.overlap_area(solid, (0, 0)) > .04 * full.count():
+            someone.clear()
         if someone.count():
             flat = ours.copy()
             flat.blit(big, (0, 0))
@@ -919,6 +928,22 @@ class Display(Smooth):
             self._under(ref, hires, 0, VIEW_H)
         if self.__dict__.get("_look_new"):
             self._under_slot(eng)
+            if eng.rewind is not None:
+                self._under_rewind(eng)
+
+    def _under_rewind(self, eng):
+        """Rewinding: the button's two halves, back and forward."""
+        from .engine import REWIND_AT, REWIND_FRAME
+        if REWIND_FRAME >= len(eng.cursors):
+            return
+        key = ("rewind", id(eng.cursors))
+        if key not in self._rm_cache:
+            from .remaster import frame_surface
+            ref = frame_surface(eng.cursors[REWIND_FRAME], eng.pal)
+            self._rm_cache[key] = (ref, self._patches().hires(ref))
+        ref, hires = self._rm_cache[key]
+        if hires is not None:
+            self._under(ref, hires, *REWIND_AT)
 
     # Redrawn: the little pictures (the panel's slot, the map's rooms) are the redrawn ones made
     # small, not the original's every fifth pixel.
@@ -1299,8 +1324,7 @@ class Display(Smooth):
         """_remaster_piece, only the part of it that shows, and where that is: a room behind a
         portrait is nearly all clear, and laying a clear picture of the screen's size over it
         every frame takes long."""
-        comp = self._remaster_piece(*args)
-        shows = comp.get_bounding_rect()
+        comp, shows = self._remaster_piece(*args)
         return comp.subsurface(shows).copy() if shows.w else None, shows
 
     def _warm(self, talk, below, box, k, dark, shades, seen):
@@ -1399,9 +1423,12 @@ class Display(Smooth):
                 s = pygame.Surface(box[2:], pygame.SRCALPHA)
                 s.fill(colour)
                 pic.blit(s, box[:2])
-        keep = same.scale(size).to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
-        pic.blit(keep, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
-        return pic
+        # (made small and enlarged: a mask of the screen's size takes long to turn into a picture)
+        keep = same.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
+        pic.blit(pygame.transform.scale(keep, size), (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        rects = same.get_bounding_rects()
+        box = rects[0].unionall(rects[1:]) if rects else pygame.Rect(0, 0, 0, 0)
+        return pic, pygame.Rect(box.x * k, box.y * k, box.w * k, box.h * k)
 
     # ---- Enhanced: text drawn after the picture is scaled up ----
     def _text_mode(self, eng, hires, look=None):

@@ -1234,6 +1234,28 @@ class Conversations(unittest.TestCase):
         self.assertIsNotNone(eng.view_scene())
         eng.frame()
 
+    def test_the_rum_bottle_thrown_in_the_water(self):
+        """Chapter 3: the bottle thrown into the water off the forward deck, with the mechanic on
+        the stern deck: he dives in after it. The script looks for the water in cur_link, which
+        the original sets with an item in hand too (KGBPRG @0x080f); the bottle was "dropped"."""
+        from kgb import vm as V
+        from kgb.engine import Engine
+        bottle, water, mechanic = 4, 47, 4
+        for game in (CSP, DSK, GAME):
+            eng = Engine(game, 3)
+            vm = eng.vm
+            eng.messages.clear()
+            eng.goto(8)
+            eng.messages.clear()
+            vm.data[vm.record(3, bottle) + V.ITEM_OWNER] = V.CARRIED
+            vm.data[vm.record(1, mechanic) + V.CHR_ROOM] = 9
+            self.assertEqual(eng.target_at(8, 66), (V.LINK, water))
+            eng.hold(bottle)
+            eng.do(vm.default_verb(V.LINK, water, bottle), V.LINK, water)
+            self.assertIn("Plop!", [str(m) for m in eng.messages])
+            self.assertEqual(vm.field(1, mechanic, V.CHR_ROOM), 0)       # overboard
+            self.assertNotIn(bottle, vm.inventory())
+
     def test_rita_asks_who_you_are_at_once(self):
         """In the cell, talking to Rita opens "My name's Rita. Who are you?" at once (in the
         original only after five minutes or her four brush-offs), once, in every copy; the

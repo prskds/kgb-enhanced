@@ -956,6 +956,8 @@ class Machine:
         if kind != ROOM:
             slot = SLOT[kind] + (4 if held else 0)
             self._set_cur_byte(slot, target)
+            if kind == LINK:                          # a place is in both slots, item or not
+                self._set_cur_byte(CUR_LINK, target)  # (@0x080f: the water must be, to throw into)
         if held:
             self._set_cur_byte(CUR_T3, held)
         self._set_cur_byte(VERB, verb)

@@ -114,6 +114,42 @@ class Smooth:
         self._underlays, self._shades, self._frame, self._row_layer = kept
         return big.subsurface((0, 0, SCREEN_W * k, VIEW_H * k)).copy(), frame
 
+    REST_MS = 500                 # the pointer has rested this long: time for make_ready
+
+    def make_ready(self, eng, mouse, now):
+        """While nothing plays and the pointer rests: the redrawn pictures of the rooms next to this
+        one are loaded, one room at a time. Loading them on the way there held up the pointer."""
+        room = eng.room.number if eng.room else None
+        kept = self.__dict__.setdefault("_ready_rooms", [None, None, 0, []])
+        if kept[0] != (room, eng.chapter, mouse) or eng.messages or eng.menu or eng.mode or \
+                eng.tail_effects or self._blend or self._fade:
+            if kept[0] is None or kept[0][:2] != (room, eng.chapter):
+                kept[3] = None                        # another room: its neighbours, looked up anew
+            kept[0], kept[2] = (room, eng.chapter, mouse), now
+            return
+        if now - kept[2] < self.REST_MS or self.hires_k < 2 or not self._rm_active or not room:
+            return
+        if kept[3] is None:
+            ways = [eng.state.through(z.link, room) for z in eng.room.zones if z.link is not None]
+            kept[3] = [r for r in dict.fromkeys(ways) if r and r != room and r <= eng.pack.room_count]
+        done = self.__dict__.setdefault("_rooms_loaded", set())
+        while kept[3]:
+            at = eng.chapter, kept[3].pop(0), eng.options["graphics"]
+            if at not in done:
+                done.add(at)
+                self._load_scene(eng, eng._scene(at[1], eng.vm.characters_in(at[1])))
+                kept[2] = now                         # (the next one after another rest)
+                return
+
+    def _load_scene(self, eng, scene):
+        held = self._underlays, self._shades, self._frame, self.__dict__.get("_row_layer")
+        self._underlays, self._shades, self._row_layer = [], [], None
+        try:
+            self._frame = self.rgb(eng, eng.screen_for(scene))
+            self._under_scene(eng, scene)
+        finally:
+            self._underlays, self._shades, self._frame, self._row_layer = held
+
     def _soft_effect(self, eng, e, now):
         """The frame of a wipe or of someone coming or going: the game's own picture for the
         panel, the view left to _draw_rooms."""

@@ -551,6 +551,37 @@ class OnGround(unittest.TestCase):
         self.assertIs(out, big)
 
 
+@unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy/)")
+class NextRooms(unittest.TestCase):
+    """The rooms next door are loaded while the pointer rests, not on the way there."""
+
+    def setUp(self):
+        from kgb.display import Display
+        from kgb.engine import Engine
+        self.eng = Engine(CSP, 3)
+        self.eng.messages.clear()
+        self.eng.goto(2)
+        self.eng.messages.clear()
+        self.eng.tail_effects.clear()
+        self.eng.options.update(graphics="redrawn")
+        self.d = Display(self.eng.game)
+        self.d.hires_k = 4
+        self.d.compose(self.eng, None, None)
+        self.loaded = []
+        self.d._load_scene = lambda eng, scene: self.loaded.append(scene[0])
+
+    def test_only_when_the_pointer_rests(self):
+        for now in range(0, 3000, 100):
+            self.d.make_ready(self.eng, (now % 300, 50), now)
+        self.assertEqual(self.loaded, [])
+
+    def test_each_neighbour_once(self):
+        for now in range(0, 6000, 100):
+            self.d.make_ready(self.eng, (50, 50), now)
+        self.assertEqual(sorted(self.loaded), sorted(set(self.loaded)))
+        self.assertIn(8, self.loaded)                 # the boat, over the plank
+
+
 class CleanLetters(unittest.TestCase):
     """The credits' letters with clean outlines (Redrawn)."""
 

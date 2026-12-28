@@ -3237,6 +3237,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
     fade = [None]                 # (start ms, True: in from black / False: out to black)
     rec = [None]                  # the recording running (Ctrl+R; kgb/record.py)
     shown = [None]                # what the picture on the window is made of (picture_key)
+    under = [None]                # that picture without its text, once only the text changes
     finishing = []                # recordings stopped, their files still being made
 
     def present(window, mouse):
@@ -3262,14 +3263,28 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         # whole picture takes about as long as the screen gives a frame: the pointer jerked).
         plain = display.hires_k >= 2 and not rec[0] and not eng.look_note
         key = display.picture_key(frame, window, k, ox, oy, level) if plain else None
-        same, shown[0] = key is not None and key == shown[0], key
-        if same:
+        last, shown[0] = shown[0], key
+        if key is not None and key == last:
             display.move_pointer(window, k, ox, oy)
             return to_screen(window)
+        # Only the text differs (the name of what the pointer is on): the picture under it is kept
+        # and laid down again, in place of scaling and putting it together anew.
+        words = key is not None and last is not None and key[:-1] == last[:-1]
+        if words and under[0] is not None and under[0].get_size() == window.get_size():
+            window.blit(under[0], (0, 0))
+            display.draw_hires(window, k, ox, oy, level)
+            return to_screen(window)
+        under[0] = None
+        if display.hires_k >= 2:
+            img = frame                               # (a fade darkens the whole of it, once)
         def after(w):
             if display.hires_k >= 2:
-                display._draw_rooms(w, k, ox, oy, level)   # a transition playing
-                display.draw_remaster(w, frame, k, ox, oy, level)   # the redrawn pictures
+                display._draw_rooms(w, k, ox, oy)     # a transition playing
+                display.draw_remaster(w, frame, k, ox, oy)   # the redrawn pictures
+                if words:
+                    under[0] = w.copy()
+                if level < 1:
+                    display._darken(w, level)
                 display.draw_hires(w, k, ox, oy, level)
             if eng.look_note and now is not None:
                 display.look_note(w, k, ox, oy, eng.look_note[0], eng.look_note[1] - now, bool(rec[0]))
@@ -3487,6 +3502,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             eng.jukebox.update()
         eng.tick(clock.get_time())                    # a wait running on the clock
         present(window, mouse)
+        display.make_ready(eng, mouse, pygame.time.get_ticks())
         clock.tick(60)
     finish_recordings()
     if eng.jukebox:
