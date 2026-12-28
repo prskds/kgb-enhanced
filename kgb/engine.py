@@ -157,6 +157,7 @@ PLAYER = 0x29                      # Rukov's character number
 STREETS = 12                       # chapter 1: rooms 1-12 are Kursk Street and its side streets
 MICROPHONE = 28                     # chapter 2's microphone, and the lines that break it (L5bb9)
 MIC_BROKEN = (2796, 2798)
+RITA, RITA_ASKS = 60, 2914          # chapter 1: Rita in the cell, "My name's Rita. Who are you?"
 CAMERA, WAREHOUSE = 26, 28        # chapter 2: the camera, and the street outside the warehouse
 CAR, GARAGE = 53, 24              # the smugglers' car, where it is parked (chapter 2)
 WAREHOUSE_KEYPAD, WAREHOUSE_BUZZER = 134, 135
@@ -1100,6 +1101,18 @@ class Engine(Hooks):
         self._mic_unbreak = True
         return True
 
+    def _rita_asks(self, who):
+        """The port's own (chapter 1): in the cell Rita brushes off whatever you say to her, and
+        only five minutes after she came in (event 36), or after all four of her topics, does she
+        ask who you are. Talking to her now starts that conversation at once; event 36 finds it
+        begun and does nothing."""
+        vm = self.vm
+        if self.chapter != 1 or who != RITA or vm.talking != who or not vm.choices() or \
+                vm.get(0xA000 | RITA_ASKS) or self.name(V.CHR, RITA) != "the young lady":
+            return
+        vm.reset_choices()
+        vm.converse(RITA, 1)
+
     def _chapkin_seen(self, phrase):
         """The port's own (chapter 2): at Ladoga Park nothing says the man meeting Romeo's
         contact is Chapkin (event16, his first line there): a line of narration first."""
@@ -1509,6 +1522,8 @@ class Engine(Hooks):
         if verb == V.USE and (kind, n) == (V.LINK, HOTEL_BED) and self._tired():
             self.verb_mode = None                     # you wake to the smart pointer, not still to USE
         self.vm.act(verb, kind, n, held)
+        if kind == V.CHR:
+            self._rita_asks(n)
         if self.mode == "inventory" and not lit and self.vm.cur_byte(MATCH_BURNING) & 1:
             self.mode = None                          # a match struck: the room, by its light
         if kind == V.CHR and self.vm.talking == n and self.vm.choices():

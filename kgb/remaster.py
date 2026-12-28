@@ -178,6 +178,7 @@ class Redrawn(Remaster):
     def __init__(self, base, folder=REDRAWN_DIR):
         super().__init__(folder)
         self.base = base
+        self.fronts = {}                              # what stands in front of a figure (front)
 
     def __bool__(self):
         return bool(self.keys) or bool(self.base)
@@ -198,6 +199,25 @@ class Redrawn(Remaster):
             if out is not None:
                 return out
         return self.base.hires(surf, key)
+
+    def front(self, surf, room=None, chapter=None):
+        """For a figure that stands behind things of its room: white, its alpha what shows of the
+        figure beside them ("<fingerprint>@<room>.front.png", grey), at 4x. None without one."""
+        import pygame
+        key, (w, h) = fingerprint(surf), surf.get_size()
+        for k in ("%s@%s.%s" % (key, chapter, room), "%s@%s" % (key, room)):
+            if k not in self.fronts:
+                name, out = os.path.join(self.folder, k + ".front.png"), None
+                if os.path.exists(name):
+                    grey = pygame.image.load(name)
+                    if grey.get_size() == (w * SCALE, h * SCALE):
+                        px = bytearray([255]) * (4 * grey.get_width() * grey.get_height())
+                        px[3::4] = pygame.image.tostring(grey, "RGB")[::3]
+                        out = pygame.image.frombuffer(bytes(px), grey.get_size(), "RGBA")
+                self.fronts[k] = out
+            if self.fronts[k] is not None:
+                return self.fronts[k]
+        return None
 
 
 # ---- making patches (developers) ----

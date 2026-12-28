@@ -13,6 +13,7 @@ Colours and box sizes are read off screenshots of the original, not traced in th
 import math
 import random
 import struct
+import threading
 import zlib
 
 import pygame
@@ -31,6 +32,7 @@ KEY = (255, 0, 255)
 WHITE = (250, 250, 250)
 EDGE = (16, 12, 12)
 SHADE = (0, 0, 0, 120)             # darkened boxes
+SHADE_REDRAWN = (0, 0, 0, 165)     # in Redrawn, whose brighter rooms made the text hard to read
 PANEL = (214, 196, 166)
 PANEL_LINE = (150, 128, 100)
 PANEL_EDGE = (90, 72, 56)
@@ -58,6 +60,131 @@ def shadow_of(colour):
     return (r * 27 // 100, g * 27 // 100, b * 27 // 100)
 
 
+def _runs(row):
+    """[(first, one past the last)] of the set pixels in a row."""
+    out, start = [], None
+    for x, on in enumerate([*row, False]):
+        if on and start is None:
+            start = x
+        elif not on and start is not None:
+            out.append((start, x))
+            start = None
+    return out
+
+
+def strokes(rows, px, stem=1):
+    """A letter of the game's (rows of set pixels) as clean strokes at px screen pixels a letter
+    pixel, white on clear: a bar keeps its height, its corners a little cut, and a stroke up to
+    `stem` pixels wide goes from row to row in a straight line instead of steps."""
+    n = 6                                              # drawn this much bigger, then brought down
+    z, half, white = px * n, px * n / 2, (255, 255, 255)
+    s = pygame.Surface((len(rows[0]) * z, len(rows) * z), pygame.SRCALPHA)
+    s.fill((255, 255, 255, 0))
+    runs = [[]] + [_runs(row) for row in rows] + [[]]
+    for y in range(len(rows)):
+        for a, b in runs[y + 1]:
+            up, down = ([r for r in runs[i] if r[0] <= b and r[1] >= a] for i in (y, y + 2))
+            if b - a > stem or not (up or down):       # a bar or a dot
+                pygame.draw.rect(s, white, (a * z, y * z, (b - a) * z, z), border_radius=int(0.28 * z))
+            elif not (up and down):                    # the end of a stroke: its outer half
+                pygame.draw.rect(s, white, (a * z, y * z + (half if up else 0), (b - a) * z, half + 1))
+            for c, d in down:                          # on to the row below, from middle to middle
+                wide = min(b - a, d - c, stem)
+                top, low = a, c
+                if b - a > stem and d - c > stem:
+                    top = low = max(a, c)
+                    wide = min(b, d) - top
+                elif d - c > stem:
+                    low = max(c, min(a, d - wide))
+                elif b - a > stem:
+                    top = max(a, min(c, b - wide))
+                if wide > 0:
+                    y1, y2 = y * z + half, y * z + half + z
+                    pygame.draw.polygon(s, white, [(top * z, y1), ((top + wide) * z, y1),
+                                                   ((low + wide) * z, y2), (low * z, y2)])
+    return pygame.transform.smoothscale(s, (len(rows[0]) * px, len(rows) * px))
+
+
+def tinted(white, colour):
+    """A white picture (strokes) in a colour."""
+    s = white.copy()
+    s.fill((*colour[:3], 255), special_flags=pygame.BLEND_RGBA_MULT)
+    return s
+
+
+def ringed(out, dark, at, t):
+    """The edge round letters: `dark` laid t pixels out to every side, round at the corners."""
+    for dx in range(-t, t + 1):
+        for dy in range(-t, t + 1):
+            if dx * dx + dy * dy <= t * t + 1:
+                out.blit(dark, (at[0] + dx, at[1] + dy))
+
+
+class Clean:
+    """Redrawn: a font's letters as clean strokes at the screen's own resolution, each in the
+    place and of the width of the game's 7-pixel one."""
+
+    def __init__(self, font, stem):
+        self.font, self.stem, self._glyphs = font, stem, {}
+
+    def glyph(self, i, px):
+        if (i, px) not in self._glyphs:
+            if len(self._glyphs) > 1000:
+                self._glyphs.clear()
+            f = self.font.frames[i]
+            self._glyphs[(i, px)] = strokes([[f.pixels[y * f.stride + x] == 1 for x in range(f.w)]
+                                             for y in range(f.h)], px, self.stem) if f.pixels else None
+        return self._glyphs[(i, px)]
+
+    def letters(self, text, px):
+        """The text in white at px screen pixels a letter pixel."""
+        font = self.font
+        text = text.replace("\u2026", "...")
+        s = pygame.Surface(((font.width(text) + 2) * px, (font.h + 2) * px), pygame.SRCALPHA)
+        s.fill((255, 255, 255, 0))
+        x = 0
+        for ch in text:
+            i = ord(ch) - 32
+            i = i if 0 <= i < len(font.frames) else ord("?") - 32
+            g = self.glyph(i, px)
+            if g:
+                s.blit(g, (x * px, 0))
+            x += font.frames[i].w + font.pad
+        return s
+
+
+class ClockGlyph:
+    """Redrawn: a digit, the colon, AM or PM of the clock, kept for the screen."""
+
+    def __init__(self, frame):
+        self.frame, self.h, self._made = frame, frame.h, {}
+
+    def picture(self, colour, px):
+        if px not in self._made:
+            f = self.frame
+            self._made[px] = tinted(strokes([[bool(f.pixels[y * f.stride + x]) for x in range(f.w)]
+                                             for y in range(f.h)], px), colour)
+        return self._made[px]
+
+
+class Shape(tuple):
+    """Redrawn: a mark (a menu's arrow) kept for the screen: its corners in letter pixels."""
+
+    @property
+    def h(self):
+        return max(y for _, y in self)
+
+
+def smooth_polygon(size, shapes):
+    """A clear surface of `size` with [(colour, corners in its pixels)], the slants clean."""
+    n = 4
+    s = pygame.Surface((size[0] * n, size[1] * n), pygame.SRCALPHA)
+    s.fill((*shapes[0][0][:3], 0))
+    for colour, points in shapes:
+        pygame.draw.polygon(s, colour, [(x * n, y * n) for x, y in points])
+    return pygame.transform.smoothscale(s, size)
+
+
 class Font:
     """POLB / POLS: 96 glyphs from ' ', colour 1 = the letter, 16 = its dark edge (POLB only).
     Glyphs are top-aligned; descenders hang below."""
@@ -67,6 +194,7 @@ class Font:
         self.h = max(f.h for f in frames) + 1          # line spacing
         self._cache = {}
         self.defer = None       # Enhanced: f(font, text, x, y, colour) -> True when it draws later
+        self.clean = None       # Redrawn: these letters as clean strokes (Clean)
 
     def _glyph(self, ch, colour, solid=False):
         key = (ch, colour, solid)
@@ -164,6 +292,10 @@ class SmallerFont:
     def __init__(self, font, px, k, later):
         self.font, self.px, self.ratio, self.later = font, px, px / k, later
         self.h = font.h * self.ratio
+
+    @property
+    def clean(self):
+        return self.font.clean
 
     def width(self, text):
         return self.font.width(text) * self.ratio
@@ -393,7 +525,7 @@ class Display(Smooth):
                        SAVES_W + 18, 15)
         bx, by, bw, bh = SAVES_BACK                   # the way back: an arrow pointing left
         cy = by + bh // 2
-        pygame.draw.polygon(out, TITLE_TEXT, [(bx + 3, cy), (bx + 10, cy - 5), (bx + 10, cy + 5)])
+        self._mark(out, TITLE_TEXT, [(bx + 3, cy), (bx + 10, cy - 5), (bx + 10, cy + 5)])
         if kind == "save":                            # "New save": a beige button in the bar
             self._small_button(out, SAVES_NEW, "New save", mouse)
         hot = eng.saves_at(*mouse) if mouse else None
@@ -414,7 +546,7 @@ class Display(Smooth):
             colour = BUTTON_RED if hot == (x, y, w, h) and not on_button else PANEL_TEXT
             if kind == "load" and not eng.save_fits(eng.save_info.get(slot, {})):
                 colour = PANEL_LINE                   # another release's save: greyed
-            for dx in (0, 1):                         # the save's number, in bold
+            for dx in self._bold_steps():             # the save's number, in bold
                 self.small.draw(out, head, x + 6 + dx, y + 3, colour)
             self.small.draw(out, place, x + 6, y + 13, colour)
             self.small.draw(out, chapter, x + 6, y + 22, colour)
@@ -436,7 +568,7 @@ class Display(Smooth):
                 ax, ay = rect[0], rect[1]
                 pts = [(ax + 7, ay + 2), (ax + 1, ay + 10), (ax + 13, ay + 10)] if up else \
                       [(ax + 7, ay + 12), (ax + 1, ay + 4), (ax + 13, ay + 4)]
-                pygame.draw.polygon(out, ARROW_RED, pts)
+                self._mark(out, ARROW_RED, pts)
 
     def _small_button(self, out, rect, label, mouse):
         """A small beige button (New save, a row's Delete), red under the pointer."""
@@ -446,7 +578,7 @@ class Display(Smooth):
         pygame.draw.line(out, PANEL_LIGHT, (nx, ny), (nx + nw - 1, ny))
         pygame.draw.line(out, PANEL_LINE, (nx, ny + nh - 1), (nx + nw - 1, ny + nh - 1))
         pygame.draw.rect(out, BUTTON_RED if over else PANEL_EDGE, rect, 1)
-        for dx in (0, 1):
+        for dx in self._bold_steps():
             self.small.draw(out, label, nx + (nw - self.small.width(label)) // 2 + dx, ny + 2,
                             BUTTON_RED if over else PANEL_TEXT)
 
@@ -507,7 +639,7 @@ class Display(Smooth):
         self._softly = self._soft_on(eng, now)     # Enhanced: smooth.py's transitions
         hires = getattr(self, "hires_k", 0) >= 2
         eng.menu_ratio = self._menu_ratio(eng) if hires else 1
-        self.small.defer = self.big.defer = self._defer if hires else None
+        self._text_mode(eng, hires)
         if hires:
             self._cursor_layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
         # Enhanced: the red line in the black strip gets a block shadow (status_line).
@@ -549,7 +681,7 @@ class Display(Smooth):
         """Redrawn or not: what was made from the other look's pictures goes."""
         if new != bool(self.__dict__.get("_look_new")):
             self._look_new = new
-            for name in ("_rm_cache", "_rm_made", "_behind", "_icons", "_title_big"):
+            for name in ("_rm_cache", "_rm_made", "_behind", "_icons", "_title_big", "_hires"):
                 if name in self.__dict__:
                     setattr(self, name, {})
 
@@ -631,9 +763,10 @@ class Display(Smooth):
         exp = self.rgb(eng, eng.screen_for((room, here), dark))
         lit = self.rgb(eng, eng.screen_for((room, here), 0)) if dark else exp
         cx1, cy1, cx2, cy2 = R.clip
+        mans = {i for i, _ in people}
         behind = None                                 # Redrawn: the room and who is drawn so far
         if self.__dict__.get("_look_new") and hires is not None and len(people) > 1:
-            behind, wall, mans = hires.copy(), self._room_hires(eng, room), {i for i, _ in people}
+            behind, wall = hires.copy(), self._room_hires(eng, room)
         for i, p in people:
             tile = sprite_surface(pack, p, eng.pal)
             where = {}
@@ -649,7 +782,8 @@ class Display(Smooth):
                 continue
             w, h = x2 - x1, y2 - y1
             cover = bytearray(SCREEN_W * SCREEN_H)    # what is drawn after it, in front
-            things = bytearray(SCREEN_W * SCREEN_H)   # (of that, all but the people)
+            things = bytearray(SCREEN_W * SCREEN_H)   # (of that, all but the people,
+            others = bytearray(SCREEN_W * SCREEN_H)   # and the people)
             for j, q in enumerate(R.parts[i + 1:], i + 1):
                 sid = q.sprite_word & 0x3FF
                 if sid in show:
@@ -657,29 +791,83 @@ class Display(Smooth):
                 elif sid in hide:
                     continue
                 draw_part(cover, pack, q, R.clip)
-                if behind is not None and j not in mans:
-                    draw_part(things, pack, q, R.clip)
+                draw_part(others if j in mans else things, pack, q, R.clip)
             mine = alone(p)
+            big = pygame.transform.flip(big, p.hflip, p.vflip)
+            big = big.subsurface(((x1 - p.x) * 4, (y1 - p.y) * 4, w * 4, h * 4))
+            drawn = self._drawn_on(big, w, h) if where else None
+            front = self._patches().front(tile, **where) if where and hires is not None else None
+            edge = None
+            if front is not None:                     # a fine edge to what stands in front
+                front = pygame.transform.flip(front, p.hflip, p.vflip)
+                front = front.subsurface(((x1 - p.x) * 4, (y1 - p.y) * 4, w * 4, h * 4))
+                big, edge = self._behind_things(big, front, hires, things, x1, y1, w, h)
             allow, whole = pygame.mask.Mask((w, h)), pygame.mask.Mask((w, h))
             for yy in range(h):                       # its pixels and the ring around them
                 for xx in range(w):
                     o = (y1 + yy) * SCREEN_W + x1 + xx
+                    if edge and things[o] and edge.get_at((xx, yy)):
+                        if drawn.get_at((xx, yy)):
+                            whole.set_at((xx, yy))
+                            if not others[o]:
+                                allow.set_at((xx, yy))
+                        continue
                     if cover[o] and (behind is None or things[o]):
                         continue
-                    if mine[o] or any(mine[(y1 + yy + dy) * SCREEN_W + x1 + xx + dx]
+                    if mine[o] or drawn and drawn.get_at((xx, yy)) or any(mine[(y1 + yy + dy) * SCREEN_W + x1 + xx + dx]
                                       for dy in (-1, 0, 1) for dx in (-1, 0, 1)
                                       if 0 <= y1 + yy + dy < VIEW_H and 0 <= x1 + xx + dx < SCREEN_W):
                         whole.set_at((xx, yy))
                         if not cover[o]:
                             allow.set_at((xx, yy))
-            big = pygame.transform.flip(big, p.hflip, p.vflip)
-            big = big.subsurface(((x1 - p.x) * 4, (y1 - p.y) * 4, w * 4, h * 4))
             rect = (x1, y1, w, h)
             if behind is not None:
                 big = self._over_people(big, whole, wall, behind, x1, y1)
             out.append((exp.subsurface(rect).copy(), big, (x1, y1), dark, allow,
                         lit.subsurface(rect).copy()))
         return out
+
+    @staticmethod
+    def _drawn_on(big, w, h):
+        """The game pixels a figure drawn anew is on: it may be wider than the original's (held to
+        that one's pixels, its edge there was cut off in steps)."""
+        return pygame.mask.from_surface(pygame.transform.smoothscale(big.convert_alpha(), (w, h)), 8)
+
+    @staticmethod
+    def _behind_things(big, front, room, things, x, y, w, h):
+        """Redrawn: someone behind a chair or a table was cut off along the original's pixels,
+        in steps. `front` (clear where the thing is) has the edge of the redrawn thing; it counts
+        within two game pixels of the edge of the original's (`things`), so whatever is not there
+        at the moment leaves no hole. The thing itself, from the redrawn `room`, is laid over the
+        figure there. Returns the picture and those game pixels."""
+        there = pygame.mask.Mask((w + 4, h + 4))      # with two pixels around the figure's box
+        gone = pygame.mask.Mask((w + 4, h + 4))
+        for yy in range(max(0, y - 2), min(VIEW_H, y + h + 2)):
+            for xx in range(max(0, x - 2), min(SCREEN_W, x + w + 2)):
+                m = there if things[yy * SCREEN_W + xx] else gone
+                m.set_at((xx - x + 2, yy - y + 2))
+        if not there.count() or not gone.count():
+            return big, None
+        near = pygame.mask.Mask((w, h), fill=True)
+        for m in (there, gone):                       # both within two pixels
+            wide = pygame.mask.Mask((w, h))
+            for dy in range(-4, 1):
+                for dx in range(-4, 1):
+                    wide.draw(m, (dx, dy))
+            near = near.overlap_mask(wide, (0, 0))
+        size = (w * 4, h * 4)
+        big, show = big.convert_alpha(), front.convert_alpha()
+        full = pygame.Surface(size, pygame.SRCALPHA)
+        full.fill((255, 255, 255, 255))
+        full.blit(show, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)      # its alpha: the thing
+        full.fill((255, 255, 255, 0), special_flags=pygame.BLEND_RGBA_ADD)
+        full.blit(near.scale(size).to_surface(setcolor=(255, 255, 255, 255),
+                                              unsetcolor=(255, 255, 255, 0)),
+                  (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        full.blit(room.subsurface((x * 4, y * 4) + size).convert_alpha(), (0, 0),
+                  special_flags=pygame.BLEND_RGBA_MULT)
+        big.blit(full, (0, 0))
+        return big, near
 
     @staticmethod
     def _over_people(big, whole, wall, behind, x, y):
@@ -844,10 +1032,29 @@ class Display(Smooth):
                 allow = pygame.mask.Mask((w, h))
                 allow.draw(ring, (x - x1, y - y1))
                 big = big.subsurface(((x1 - x) * 4, (y1 - y) * 4, w * 4, h * 4))
-                made.append((out.subsurface((x1, y1, w, h)).copy(), big, x1, y1, allow))
+                ref = out.subsurface((x1, y1, w, h)).copy()
+                if self.__dict__.get("_look_new"):
+                    big = self._on_ground(big, ref, shape, allow, x - x1, y - y1)
+                made.append((ref, big, x1, y1, allow))
             self._rm_cache[key] = made
         for ref, big, x, y, allow in self._rm_cache[key]:
             self._under(ref, big, x, y, 0, allow)
+
+    @staticmethod
+    def _on_ground(big, ref, shape, allow, x, y):
+        """An object drawn anew, on the plain colour round it (the inventory's, a box's): where
+        its outline is inside the original's, that one's pixels showed in steps. On anything but
+        one plain colour it stays as it is."""
+        ground = allow.copy()
+        ground.erase(shape, (x, y))
+        seen = {tuple(ref.get_at((xx, yy))) for xx in range(ref.get_width()) for yy in range(ref.get_height())
+                if ground.get_at((xx, yy))}
+        if len(seen) != 1 or next(iter(seen))[3] < 255:
+            return big
+        flat = pygame.Surface(big.get_size())
+        flat.fill(seen.pop())
+        flat.blit(big, (0, 0))
+        return flat.convert_alpha()
 
     @staticmethod
     def _mask8(buf, x, y, w, h):
@@ -1026,6 +1233,9 @@ class Display(Smooth):
             made.clear()
         fw, fh = frame.get_size()
         glow = self.__dict__.get("_glow")
+        talk, below = self.__dict__.get("_talk"), []   # someone speaks (_warm); what lies behind
+        if talk and (talk[2] or not self.soft or level < 1):
+            talk = None
         for u in self._underlays:
             ref, hires, (x, y), dark, first, allow, lit = u[:7]
             sweep = u[7] if len(u) > 7 else None      # (the room as still, its row pieces)
@@ -1048,12 +1258,8 @@ class Display(Smooth):
                    zlib.crc32(pygame.image.tostring(region, "RGB")))
             got = made.get(key)
             if got is None:
-                comp = self._remaster_piece(ref, hires, region, x, y, w, h, k, dark, shades,
-                                            allow, lit, g)
-                # only the part that shows: a room behind a portrait is nearly all clear, and
-                # laying a clear picture of the screen's size over it every frame takes long
-                shows = comp.get_bounding_rect()
-                comp = comp.subsurface(shows).copy() if shows.w else None, shows
+                comp = self._shown_piece(ref, hires, region, x, y, w, h, k, dark, shades,
+                                         allow, lit, g)
                 # the key goes by id(), the which-pixels mask included (a transition narrows it
                 # frame by frame: without it, someone coming in kept the near-empty piece of
                 # the first frame, left in their original pixels); the entry keeps what it
@@ -1061,6 +1267,10 @@ class Display(Smooth):
                 made[key] = (comp, ref, hires, allow, lit, g)
             else:
                 comp = got[0]
+            if talk and talk[0] is ref and (w, h) == ref.get_size():
+                self._warm(talk, below, (x, y, w, h), k, dark, shades, key[-1])
+            elif talk and not sweep and g is None:
+                below.append((ref, hires, region.copy(), x, y, w, h, dark, shades, allow, lit))
             comp, shows = comp
             if comp is None:
                 continue
@@ -1084,6 +1294,56 @@ class Display(Smooth):
                     piece = piece.copy()
                     piece.fill((v, v, v, 255), special_flags=pygame.BLEND_RGBA_MULT)
                 window.blit(piece, (ox, oy + y * k))
+
+    def _shown_piece(self, *args):
+        """_remaster_piece, only the part of it that shows, and where that is: a room behind a
+        portrait is nearly all clear, and laying a clear picture of the screen's size over it
+        every frame takes long."""
+        comp = self._remaster_piece(*args)
+        shows = comp.get_bounding_rect()
+        return comp.subsurface(shows).copy() if shows.w else None, shows
+
+    def _warm(self, talk, below, box, k, dark, shades, seen):
+        """Someone speaks: their other mouths are made ready beside the game (each took several
+        frames' time when it first came up, and the pointer stood still meanwhile). `talk`: the
+        face shown, what makes the others, whether it has begun; `below`: the pictures behind the
+        face, which show round it; `seen`: the checksum of what the frame shows there. Whatever is
+        not ready in time is made as before."""
+        ref, faces, begun = talk
+        if begun:
+            return
+        talk[2] = True
+        if seen != zlib.crc32(pygame.image.tostring(ref, "RGB")):
+            return                                    # something lies over the face
+        self._warming = faces                         # (a new line ends the work for the last)
+        made = self._rm_made
+        # Pygame lets other threads run while it scales a picture, and refuses to draw from that
+        # picture meanwhile: what the game goes on using is copied for the work.
+        mine = {id(b[1]): b[1].copy() for b in below}
+
+        def work():
+            try:
+                for make in faces:
+                    if self._warming is not faces or self.__dict__.get("_rm_made") is not made:
+                        return
+                    entry = make(mine)
+                    if entry is None:
+                        continue
+                    todo = [(*entry, entry[0], *box, dark, shades, None, None)]
+                    for ref, hires, region, x, y, *more in below:
+                        region = region.copy()
+                        region.blit(entry[0], (box[0] - x, box[1] - y))
+                        todo.append((ref, hires, region, x, y, *more))
+                    for ref, hires, region, x, y, w, h, dim, boxes, allow, lit in todo:
+                        key = (id(ref), id(hires), id(allow), id(lit), k, dim, boxes, 0,
+                               zlib.crc32(pygame.image.tostring(region, "RGB")))
+                        if key not in made:
+                            comp = self._shown_piece(ref, mine.get(id(hires), hires), region,
+                                                     x, y, w, h, k, dim, boxes, allow, lit)
+                            made[key] = (comp, ref, hires, allow, lit, None)
+            except (pygame.error, ValueError):
+                pass                                  # (the window closed)
+        threading.Thread(target=work, daemon=True).start()
 
     def _remaster_piece(self, ref, hires, region, x, y, w, h, k, dark, shades,
                         allow=None, lit=None, glow=None):
@@ -1144,6 +1404,27 @@ class Display(Smooth):
         return pic
 
     # ---- Enhanced: text drawn after the picture is scaled up ----
+    def _text_mode(self, eng, hires, look=None):
+        """How this frame's letters are drawn: as the game's pixels, or in Redrawn as clean
+        strokes (`look`: the graphics mode, unless it is the game's)."""
+        self.small.defer = self.big.defer = self._defer if hires else None
+        on = hires and (look or eng.options.get("graphics")) == "redrawn"
+        if on and "_cleans" not in self.__dict__:
+            self._cleans = Clean(self.small, 1), Clean(self.big, 2)
+        cleans = self._cleans if on else (None, None)
+        if cleans[0] is not self.small.clean:          # menus kept from before are in the other letters
+            self.__dict__.pop("_layers", None)
+        self.small.clean, self.big.clean = cleans
+
+    def _mark(self, surf, colour, points):
+        """A small arrow or mark; in Redrawn at the screen's resolution, as the text."""
+        if not self.small.clean:
+            pygame.draw.polygon(surf, colour, points)
+            return
+        left, top = min(x for x, _ in points), min(y for _, y in points)
+        self._ops.append((Shape((x - left, y - top) for x, y in points), "", left, top,
+                          tuple(colour[:3]), "shape"))
+
     def _defer(self, font, text, x, y, colour):
         """Which text waits for the screen: the narration's big letters (a 2-pixel edge), the
         letters of the beige panels and of the menus' title bars (bold, no shadow)."""
@@ -1152,6 +1433,8 @@ class Display(Smooth):
         elif font is self.small and tuple(colour[:3]) in (PANEL_TEXT, PANEL_LINE, BUTTON_RED,
                                                           TITLE_TEXT, TITLE_BAR, NOTE_TEXT):
             style = "bold"
+        elif font.clean:
+            style = "plain"
         else:
             return False
         self._ops.append((font, text, x, y, tuple(colour[:3]), style))
@@ -1176,7 +1459,8 @@ class Display(Smooth):
         wider (at least one), the panel's dark brown deepened, no shadow; edge: the letters
         ringed by a dark edge 2k/3 screen pixels thick. Returns (surface, margin)."""
         k = getattr(font, "px", k)
-        key = (id(font), text, colour, style, k)
+        clean = font.clean
+        key = (id(font), text, colour, style, k, clean is not None)
         cache = self.__dict__.setdefault("_hires", {})
         if key in cache:
             return cache[key]
@@ -1184,6 +1468,9 @@ class Display(Smooth):
             cache.clear()
         if style == "bold" and colour == PANEL_TEXT:
             colour = PANEL_TEXT_DEEP
+        if clean:
+            cache[key] = self._clean_text(clean.letters(text, k), colour, style, k)
+            return cache[key]
         one = font.letters(text, colour)
         w, h = one.get_width() * k, one.get_height() * k
         big = pygame.transform.scale(one, (w, h))
@@ -1205,6 +1492,21 @@ class Display(Smooth):
             out.blit(big, (m, m))
         cache[key] = (out, m)
         return cache[key]
+
+    @staticmethod
+    def _clean_text(white, colour, style, k):
+        """hires_text from the letters as clean strokes (Clean.letters): bold, edge and shadow
+        as the blocky ones have them."""
+        img, m = tinted(white, colour), k + 4
+        out = pygame.Surface((img.get_width() + 2 * m, img.get_height() + 2 * m), pygame.SRCALPHA)
+        if style == "edge":
+            ringed(out, tinted(white, EDGE), (m, m), max(1, round(2 * k / 3)))
+        elif style == "status":
+            d = max(1, round(k * 0.6))
+            out.blit(tinted(white, shadow_of(colour)), (m + d, m + d))
+        for dx in range(max(1, k // 4) + 1 if style == "bold" else 1):
+            out.blit(img, (m + dx, m))
+        return out, m
 
     def draw_hires(self, window, k, ox, oy, level=1.0):
         """After the picture is on the screen at k times: the text kept back, then the pointer.
@@ -1273,7 +1575,13 @@ class Display(Smooth):
             if style == "eye":
                 self._draw_eye(window, font, k, ox, oy, alpha)
                 continue
-            img, m = self.hires_text(font, text, colour, style, k)
+            if style == "shape":                      # (its corners are the middles of pixels)
+                size = [math.ceil((max(p[i] for p in font) + 1) * k) for i in (0, 1)]
+                img, m = smooth_polygon(size, [(colour, [((x1 + 0.5) * k, (y1 + 0.5) * k) for x1, y1 in font])]), 0
+            elif style == "clock":
+                img, m = font.picture(colour, k), 0
+            else:
+                img, m = self.hires_text(font, text, colour, style, k)
             if alpha < 255:
                 img = img.copy()
                 img.set_alpha(alpha)
@@ -1422,7 +1730,7 @@ class Display(Smooth):
         from .engine import CURSOR_ARROW
         self._ops, self._cursor_layer, self._pointers = [], None, []
         hires = getattr(self, "hires_k", 0) >= 2
-        self.small.defer = self.big.defer = self._defer if hires else None
+        self._text_mode(eng, hires, chosen.get("graphics"))
         if hires:
             self._cursor_layer = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
         out = pygame.Surface((SCREEN_W, SCREEN_H))
@@ -1463,14 +1771,17 @@ class Display(Smooth):
             self.small.draw(out, "Start", x + (w - self.small.width("Start")) // 2 + dx, yy + 4, BUTTON_RED)
         if mouse is not None:
             layer = self._cursor_layer if self._cursor_layer is not None else out
-            self._point(layer, self.sprite(eng, eng.cursors, CURSOR_ARROW), mouse, mouse)
+            big = None
+            if self._cursor_layer is not None:
+                big = self._pointer_clean(eng, CURSOR_ARROW, 0, self._point_px or letter_px(self.hires_k))
+            self._point(layer, self.sprite(eng, eng.cursors, CURSOR_ARROW), mouse, mouse, big=big)
         return out
 
     def status_line(self, surf, text):
         """The red line in the black strip above the panel (Enhanced: with a block shadow, and
         smaller at the big resolutions, by the same steps as the speech)."""
         k = getattr(self, "hires_k", 0)
-        if self.small.defer and letter_px(k) != k:
+        if self.small.defer and (letter_px(k) != k or self.small.clean):
             f = SmallerFont(self.small, letter_px(k), k, None)
             y = STRIP_Y + 1 + 3.5 * (1 - f.ratio)     # the letters' 7 rows stay centred
             self._ops.append((self._status_font(f), text, (SCREEN_W - f.width(text)) / 2, y, RED, "status"))
@@ -1536,7 +1847,7 @@ class Display(Smooth):
         """The port's own notice at each start with the beta: what it holds."""
         self._ops, self._cursor_layer, self._pointers = [], None, []   # may be the first screen
         hires = getattr(self, "hires_k", 0) >= 2
-        self.small.defer = self.big.defer = self._defer if hires else None
+        self._text_mode(eng, hires)
         out = pygame.Surface((SCREEN_W, SCREEN_H))
         out.fill((0, 0, 0))
         self.notice(out, self.BETA_TITLE, self.BETA_TEXT, None)
@@ -2071,11 +2382,11 @@ class Display(Smooth):
             b = eng.found_buttons()
             if b.get("up"):
                 ax, ay = b["up"][0], b["up"][1]
-                pygame.draw.polygon(surf, ARROW_RED, [(ax + 5, ay + 2), (ax + 1, ay + 8), (ax + 4, ay + 8), (ax + 4, ay + 12),
+                self._mark(surf, ARROW_RED, [(ax + 5, ay + 2), (ax + 1, ay + 8), (ax + 4, ay + 8), (ax + 4, ay + 12),
                                                       (ax + 7, ay + 12), (ax + 7, ay + 8), (ax + 10, ay + 8)])
             if b.get("down"):
                 ax, ay = b["down"][0], b["down"][1]
-                pygame.draw.polygon(surf, ARROW_RED, [(ax + 5, ay + 12), (ax + 1, ay + 6), (ax + 4, ay + 6), (ax + 4, ay + 2),
+                self._mark(surf, ARROW_RED, [(ax + 5, ay + 12), (ax + 1, ay + 6), (ax + 4, ay + 6), (ax + 4, ay + 2),
                                                       (ax + 7, ay + 2), (ax + 7, ay + 6), (ax + 10, ay + 6)])
 
     def _take_rect(self, surf, eng, e, t):
@@ -2254,12 +2565,15 @@ class Display(Smooth):
             _invert_rect(out, *r)
         return out
 
+    def _speech_shade(self):
+        return SHADE_REDRAWN if self.small.clean else SHADE
+
     def _shade(self, surf, rect):
-        s = pygame.Surface(rect[2:], pygame.SRCALPHA)
-        s.fill(SHADE)
+        s, shade = pygame.Surface(rect[2:], pygame.SRCALPHA), self._speech_shade()
+        s.fill(shade)
         surf.blit(s, rect[:2])
         if surf is self.__dict__.get("_frame"):
-            self._shades.append((tuple(rect), SHADE))   # the redrawn pictures get it too
+            self._shades.append((tuple(rect), shade))   # the redrawn pictures get it too
 
     def _lines(self, surf, lines, cx, y, colour):
         big = self.speech_font()
@@ -2284,7 +2598,8 @@ class Display(Smooth):
             lines = big.wrap(msg, 200)
             h = math.ceil(len(lines) * big.h) + 34       # x 105-320 from y 20 (video)
             self.portrait_screen(surf, eng, who, band=(105, 20, SCREEN_W - 105, h), name=name)
-            self._lines(surf, lines, (105 + SCREEN_W) // 2, 20 + 17, WHITE)
+            right = 5 if self.small.clean else 0         # Redrawn: clear of the widest faces
+            self._lines(surf, lines, (105 + SCREEN_W) // 2 + right, 20 + 17, WHITE)
             return
         # No portrait: a dark band from the speaker's side across the view (y 21-99 for one
         # line), the text a little away from them (measured on the video and screenshots).
@@ -2340,23 +2655,46 @@ class Display(Smooth):
                 self._under(full, kept[behind][1], 0, 0, eng.scene_dark(eng.view_scene()))
         if band:
             self._shade(surf, band)
-        face = pic.face
+        face, step = pic.face, 0
         if band and self.animate and not self._fade:  # lip movement while the line is shown
-            face = pic.talking[(pygame.time.get_ticks() // 150) % len(pic.talking)]
+            step = (pygame.time.get_ticks() // 150) % len(pic.talking)
+            face = pic.talking[step]
         at = (0, VIEW_H - pic.size[1])
+        under = surf.subsurface((at, face.get_size())).copy() if mine else None
         surf.blit(face, at)
         if mine:                                      # the redrawn face (each talking frame has its own)
-            hires = self._patches().hires(face)
-            if hires is not None:
-                w, h = face.get_size()
-                key = behind + (band, id(face))
-                if key not in kept:
-                    room = kept[behind][1] if eng.options.get("graphics") == "redrawn" else None
-                    if room is not None and hires.get_size() == (w * 4, h * 4):
-                        hires = self._own_outline(hires, room, at, band,
-                                                  eng.scene_dark(eng.view_scene()))
-                    kept[key] = surf.subsurface((at[0], at[1], w, h)).copy(), hires
-                self._under(*kept[key], *at)
+            patches, room = self._patches(), kept[behind][1]
+            own = eng.options.get("graphics") == "redrawn"
+            dark, shade = eng.scene_dark(eng.view_scene()), self._speech_shade()
+            if own and room is None:                  # (the Phantom's black room: as it is)
+                room, dark = pygame.transform.scale(full, (SCREEN_W * 4, VIEW_H * 4)), 0
+
+            def entry(face, copies={}):
+                """(the face over what is behind it, its redraw), made once."""
+                key = behind + (band, id(face), shade)
+                have = kept.get(key)
+                if have is None:
+                    hires = patches.hires(face)
+                    if hires is None:
+                        return None
+                    w, h = face.get_size()
+                    if own and hires.get_size() == (w * 4, h * 4):
+                        hires = self._own_outline(hires, copies.get(id(room), room), at, band, dark)
+                    else:
+                        hires = hires.copy()          # (not the patches' own: see _warm)
+                    ref = under.copy()
+                    ref.blit(face, (0, 0))
+                    have = kept.setdefault(key, (ref, hires))
+                return have
+
+            now = entry(face)
+            if now is not None:
+                self._under(*now, *at)
+                talk = behind + (band, shade)
+                if band and self.animate and self.__dict__.get("_talk_key") != talk:
+                    self._talk_key = talk             # a new line: the mouths to come, in order
+                    faces = pic.talking[step + 1:] + pic.talking[:step]
+                    self._talk = [now[0], [lambda own, f=f: entry(f, own) for f in faces], False]
 
     def _own_outline(self, hires, room, at, band, dark):
         """A redrawn face with an outline of its own: laid on the redrawn room (darkened as there,
@@ -2368,7 +2706,7 @@ class Display(Smooth):
         back.fill((v, v, v, 255), special_flags=pygame.BLEND_RGBA_MULT)
         if band:
             bx, by, bw, bh = band
-            v = 255 - SHADE[3]
+            v = 255 - self._speech_shade()[3]
             box = pygame.Rect((bx - x) * 4, (by - y) * 4, bw * 4, bh * 4).clip(back.get_rect())
             back.fill((v, v, v, 255), box, special_flags=pygame.BLEND_RGBA_MULT)
         back.blit(hires, (0, 0))
@@ -2392,7 +2730,14 @@ class Display(Smooth):
         for g, w in zip(glyphs, widths):
             if g is not None:
                 f = self.clock_font.frames[g]
-                self.clock_font.draw_frame(surf, f, x, 166 + (7 - f.h if g in (13, 14) else 0), WHITE)
+                y = 166 + (7 - f.h if g in (13, 14) else 0)
+                if self.small.clean:                  # Redrawn: as clean strokes, on the screen
+                    kept = self.__dict__.setdefault("_clock_glyphs", {})
+                    if g not in kept:
+                        kept[g] = ClockGlyph(f)
+                    self._ops.append((kept[g], "", x, y, WHITE, "clock"))
+                else:
+                    self.clock_font.draw_frame(surf, f, x, y, WHITE)
             x += w
 
     def title_bar(self, surf, text, x, y, w, h):
@@ -2541,13 +2886,13 @@ class Display(Smooth):
                 self.small.draw(surf, value, rx + rw - 6 - vw, ty, colour)
                 if kids:
                     ax = rx + rw - 10
-                    pygame.draw.polygon(surf, colour, [(ax, ty), (ax, ty + 6), (ax + 3, ty + 3)])
+                    self._mark(surf, colour, [(ax, ty), (ax, ty + 6), (ax + 3, ty + 3)])
                 continue
             if line.startswith("\x01"):               # the value in use: a mark before it
                 line = line[1:]
                 tw = self.small.width(line)
                 mx, my = rx + (rw - tw) // 2 - 9, ry + 5
-                pygame.draw.polygon(surf, colour, [(mx, my - 3), (mx + 3, my), (mx, my + 3), (mx - 3, my)])
+                self._mark(surf, colour, [(mx, my - 3), (mx + 3, my), (mx, my + 3), (mx - 3, my)])
             parts = line.split("\n")                  # a long reply wraps inside its one bar
             for k, part in enumerate(parts):
                 mark = kids and k == len(parts) - 1
@@ -2557,7 +2902,7 @@ class Display(Smooth):
                 self.small.draw(surf, part, tx, ty, colour)   # the reply under the pointer: red
                 if mark:                              # the submenu mark
                     ax = tx + tw - 4
-                    pygame.draw.polygon(surf, colour, [(ax, ty), (ax, ty + 6), (ax + 3, ty + 3)])
+                    self._mark(surf, colour, [(ax, ty), (ax, ty + 6), (ax + 3, ty + 3)])
         from .engine import CHOICE_ARROW_W
         pygame.draw.line(surf, PANEL_LINE, (x + w - CHOICE_ARROW_W - 1, y + 1),
                          (x + w - CHOICE_ARROW_W - 1, y + h - 2))
@@ -2567,7 +2912,7 @@ class Display(Smooth):
         over = _over(mouse, left[0]) if left else False
         mark = BUTTON_RED if over else PANEL_EDGE
         if left and left[1]:                          # the way back to the parent menu
-            pygame.draw.polygon(surf, mark, [(x + 3, cy), (x + 10, cy - 7), (x + 10, cy + 7)])
+            self._mark(surf, mark, [(x + 3, cy), (x + 10, cy - 7), (x + 10, cy + 7)])
         elif left:                                    # top level: the square that closes it
             pygame.draw.rect(surf, mark, (x + 3, cy - 4, 8, 8))
         if over:
@@ -2576,7 +2921,7 @@ class Display(Smooth):
         for rect, pts in ((up, lambda ax, ay: [(ax + 5, ay + 2), (ax + 1, ay + 8), (ax + 4, ay + 8), (ax + 4, ay + 12), (ax + 7, ay + 12), (ax + 7, ay + 8), (ax + 10, ay + 8)]),
                           (down, lambda ax, ay: [(ax + 5, ay + 12), (ax + 1, ay + 6), (ax + 4, ay + 6), (ax + 4, ay + 2), (ax + 7, ay + 2), (ax + 7, ay + 6), (ax + 10, ay + 6)])):
             if rect:
-                pygame.draw.polygon(surf, ARROW_RED, pts(rect[0] + 1, rect[1]))
+                self._mark(surf, ARROW_RED, pts(rect[0] + 1, rect[1]))
                 if _over(mouse, rect):
                     pygame.draw.rect(surf, BUTTON_RED, rect, 1)
 
@@ -2594,6 +2939,71 @@ class Display(Smooth):
             self._cursor[key] = s
         return self._cursor[key]
 
+    def _pointer_clean(self, eng, idx, shift, px, over=None):
+        """Redrawn: the pointer's word, the arrow or the action square in clean strokes and
+        lines, or None. `over`: the square's button under the pointer."""
+        from .engine import CURSOR_ARROW, SMALL_SQUARE_BUTTONS, SMALL_SQUARE_FRAME, SQUARE_BUTTONS, SQUARE_FRAME
+        square = idx in (SQUARE_FRAME, SMALL_SQUARE_FRAME)
+        if not self.small.clean or not (square or idx <= CURSOR_ARROW):
+            return None
+        kept = self.__dict__.setdefault("_pointers_clean", {})
+        old = self.sprite(eng, eng.cursors, idx, shift)
+        key = (id(old), px, over)
+        if key in kept:
+            return kept[key][0]
+        if len(kept) > 200:
+            kept.clear()
+        w, h = old.get_size()
+        tones = {}
+        for y in range(h):
+            for x in range(w):
+                c = tuple(old.get_at((x, y)))
+                if c[3]:
+                    tones[c[:3]] = tones.get(c[:3], 0) + 1
+        dark = min(tones, key=sum)
+        if idx == CURSOR_ARROW:
+            light = max(tones, key=lambda c: (tones[c] > 8) * sum(c))
+            shape = [(0.2, 0.2), (0.2, 10.4), (2.6, 8.3), (4.2, 11.8), (6.3, 10.8), (4.8, 7.5), (8.2, 7.5)]
+            cx, cy = 2.9, 6.6
+            inner = [(cx + (x - cx) * 0.68, cy + (y - cy) * 0.74) for x, y in shape]
+            img = smooth_polygon((math.ceil(8.6 * px), math.ceil(12.2 * px)),
+                                 [(c, [(x * px, y * px) for x, y in p]) for c, p in ((dark, shape), (light, inner))])
+        elif not square:
+            light = max(tones, key=lambda c: (tones[c] > 8) * sum(c))
+            word = strokes([[tuple(old.get_at((x, y)))[:3] == light for x in range(w)] for y in range(h)], px)
+            img = pygame.Surface(word.get_size(), pygame.SRCALPHA)
+            ringed(img, tinted(word, dark), (0, 0), max(1, round(2 * px / 3)))
+            img.blit(tinted(word, light), (0, 0))
+        else:
+            base = max(tones, key=lambda c: tones[c] * (sum(c) > 300))
+            mix = lambda a, b, v: tuple(round(p * (1 - v) + q * v) for p, q in zip(a, b))
+            light, low, ink = mix(base, (255, 240, 205), 0.6), mix(base, dark, 0.35), mix(base, dark, 0.85)
+            small = idx == SMALL_SQUARE_FRAME
+            img = pygame.Surface((w * px, h * px))
+            img.fill(dark)
+            f = eng.cursors[idx]
+            for x1, x2, y1, y2 in SMALL_SQUARE_BUTTONS if small else SQUARE_BUTTONS:
+                r = pygame.Rect((x1 + 1) * px, (y1 + 1) * px, min(x2, w - 1) * px - (x1 + 1) * px, min(y2, h - 1) * px - (y1 + 1) * px)
+                for a, b, d in ((light, low, 0), (low, light, 2 * px)):   # raised, and its face sunk
+                    q = r.inflate(-2 * d, -2 * d)
+                    t = max(1, px // 2)
+                    pygame.draw.rect(img, b, q)
+                    pygame.draw.polygon(img, a, [q.topleft, (q.right - 1, q.top), (q.right - 1 - t, q.top + t),
+                                                 (q.left + t, q.top + t), (q.left + t, q.bottom - 1 - t), (q.left, q.bottom - 1)])
+                    pygame.draw.rect(img, base, q.inflate(-2 * t, -2 * t))
+                # Its word: the pixels darker than the button's own lines (those are 0x48 and up).
+                # Where a word crosses such a line it is 0x48 there itself, on the light lines
+                # (the last row and column inside, and the row above them).
+                word = [[x1 + 2 < x < x2 - 1 and y1 + 2 < y < y2 - 1 and
+                         (f.pixels[y * f.stride + x] < 0x48 or
+                          f.pixels[y * f.stride + x] == 0x48 and x > x1 + 4 and y > y1 + 4)
+                         for x in range(w)] for y in range(h)]
+                img.blit(tinted(strokes(word, px), ink), (0, 0))
+            if over:
+                pygame.draw.rect(img, BUTTON_RED, (over[0] * px, over[1] * px, (over[2] + 1) * px, (over[3] + 1) * px), px)
+        kept[key] = (img, old)                         # (the frame kept: the key is its id)
+        return img
+
     def cursor(self, surf, eng, mouse):
         """The pointer: a verb word, an item, or the arrow (Engine.pointer). With text drawn at
         screen resolution, on a layer of its own that goes over that text."""
@@ -2606,7 +3016,11 @@ class Display(Smooth):
             r = eng.square_button_at(*eng.square_point(*mouse))   # the button under the pointer (recording of the original)
             if r:
                 pygame.draw.rect(img, BUTTON_RED, (r[0] - sx, r[1] - sy, r[2] - r[0] + 1, r[3] - r[1] + 1), 1)
-            self._point(surf, img, (sx, sy), eng.square_centre(), moves=False)
+            big = None
+            if self._cursor_layer is not None:
+                big = self._pointer_clean(eng, eng.square_frame(), 0, self._pointer_px(eng),
+                                          r and (r[0] - sx, r[1] - sy, r[2] - r[0], r[3] - r[1]))
+            self._point(surf, img, (sx, sy), eng.square_centre(), moves=False, big=big)
         bank, idx, shift, centred = eng.pointer(mouse)
         img = self.sprite(eng, bank, idx, shift)
         x, y = mouse
@@ -2615,6 +3029,8 @@ class Display(Smooth):
         big = None
         if bank is eng.objects and self._cursor_layer is not None and self.__dict__.get("_rm_active"):
             big = self._icon(eng, bank[idx], self._pointer_px(eng))   # the item in hand, redrawn
+        elif bank is eng.cursors and self._cursor_layer is not None:
+            big = self._pointer_clean(eng, idx, shift, self._pointer_px(eng))
         self._point(surf, img, (x, y), mouse, big=big)
 
     _pinned, _point_px = False, None

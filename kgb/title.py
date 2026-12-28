@@ -19,10 +19,14 @@ on screen out quickly and goes on with the next one, as the original's logo wait
 ends on input, then the picture fades); Esc skips the rest. A release without a file skips that
 part (the beta has no credits)."""
 
+import math
+
 import pygame
 
 from .cryo import decompress_a
+from .display import ringed, tinted
 from .pac import parse_bank
+from .remaster import Redrawn
 
 TICK_MS = 5957 * 1000 / 1193182
 LOGO_TICKS = 400
@@ -283,11 +287,14 @@ class Sharp:
     """The opening for Enhanced graphics, at k times: the redrawn logos and title (`patches`,
     None: the original pictures), the rings before Cryo's logo without steps, and the credits
     in the game's own letters, smaller at the big resolutions (as the rest of the text: letter
-    pixels of `px` screen pixels), fading in and out smoothly."""
+    pixels of `px` screen pixels), fading in and out smoothly. For Redrawn (`clean`) the same
+    letters have clean outlines."""
 
     def __init__(self, opening, k, px, patches=None):
         self.o, self.k, self.px, self.patches = opening, k, px, patches
         self.size = (320 * k, 200 * k)
+        self.clean = isinstance(patches, Redrawn)
+        self._shapes = {}                             # a letter's pixels -> it with clean outlines
         self._big = {}                                # id of a picture -> it at k times
         self._logos = {}                              # a shot's pixels -> its logo, where
         self._page = (None, None, None)               # the page's letters, where, over the title
@@ -361,7 +368,11 @@ class Sharp:
             k, px = self.k, self.px
             one = self.o.credits.layer(p)
             box = one.get_bounding_rect()
-            layer = pygame.transform.scale(one.subsurface(box), (box.w * px, box.h * px))
+            if self.clean:
+                box = box.inflate(4, 4).clip(one.get_rect())
+                layer = clean_letters(self.o.credits.letters[p], self.o.credits.pal, box, px, self._shapes)
+            else:
+                layer = pygame.transform.scale(one.subsurface(box), (box.w * px, box.h * px))
             cy = box.y + box.h / 2                    # smaller about the page's middle
             at = (round(160 * k + (box.x - 160) * px), round(cy * k - box.h * px / 2))
             full = title.copy()
@@ -375,6 +386,161 @@ class Sharp:
         out.blit(layer, at)
         layer.set_alpha(255)
         return out
+
+
+# ---- the port's own: the credits' letters with clean outlines (Redrawn) ----
+FACE = 315                             # a letter's face: red + green + blue above this; the rest is its edge
+FACE_TOP, FACE_FOOT = (255, 240, 200), (238, 170, 98)    # a line's gold, from its top to its foot
+FACE_EDGE = (30, 10, 6)
+CORNER = math.radians(58)              # a sharper turn of an outline stays a corner
+
+
+def _outline(cells):
+    """The borders of a set of cells (x, y), each a ring of corner points, the inside on the right."""
+    ways = {}
+    for x, y in cells:
+        for free, a, b in (((x, y - 1), (x, y), (x + 1, y)), ((x + 1, y), (x + 1, y), (x + 1, y + 1)),
+                           ((x, y + 1), (x + 1, y + 1), (x, y + 1)), ((x - 1, y), (x, y + 1), (x, y))):
+            if free not in cells:
+                ways.setdefault(a, []).append(b)
+    rings = []
+    while ways:
+        first = p = next(iter(ways))
+        ring, d = [], None
+        while True:
+            to = ways[p]
+            n = to[0] if len(to) == 1 or d is None else \
+                max(to, key=lambda q: d[1] * (q[0] - p[0]) - d[0] * (q[1] - p[1]))   # stay with the letter
+            to.remove(n)
+            if not to:
+                del ways[p]
+            ring.append(p)
+            d, p = (n[0] - p[0], n[1] - p[1]), n
+            if p == first:
+                break
+        rings.append(ring)
+    return rings
+
+
+def _soften(points, sigma, closed):
+    """The points along a line, each the weighted mean of its neighbours (Gaussian)."""
+    r, n = max(1, math.ceil(3 * sigma)), len(points)
+    w = [math.exp(-0.5 * (i / sigma) ** 2) for i in range(-r, r + 1)]
+    total = sum(w)
+    if closed:
+        at = lambda i: points[i % n]
+    else:                                              # past an end: the line turned about it
+        def at(i):
+            if i < 0:
+                a, b = points[0], points[min(-i, n - 1)]
+            elif i >= n:
+                a, b = points[-1], points[max(0, 2 * n - 2 - i)]
+            else:
+                return points[i]
+            return 2 * a[0] - b[0], 2 * a[1] - b[1]
+    out = []
+    for i in range(n):
+        q = [at(i + j) for j in range(-r, r + 1)]
+        out.append((sum(a * b[0] for a, b in zip(w, q)) / total, sum(a * b[1] for a, b in zip(w, q)) / total))
+    return out
+
+
+def _smooth_ring(ring, sigma=4.0, reach=4):
+    """A border without its steps: its corners stay, what lies between them is evened out."""
+    n = len(ring)
+    mid = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(ring, ring[1:] + ring[:1])]
+    if n < 14:
+        return mid
+    soft, turn = _soften(mid, 1.0, True), []
+    for i in range(n):
+        a, b, c = soft[i - reach], soft[i], soft[(i + reach) % n]
+        u, v = (b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1])
+        turn.append(abs(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])))
+    corners = []
+    for i in range(n):
+        if turn[i] > CORNER and turn[i] == max(turn[(i + j) % n] for j in range(-3, 4)) and \
+                (not corners or i - corners[-1] > 2):
+            corners.append(i)
+    if not corners:
+        return _soften(mid, sigma, True)
+    out = []
+    for i, j in zip(corners, corners[1:] + corners[:1]):
+        line = [mid[q % n] for q in range(i, j + (n if j <= i else 0) + 1)]
+        for end, c in ((0, i), (-1, j)):
+            q = ring[(c + 1) % n]
+            line[end] = ((q[0] + soft[c][0]) / 2, (q[1] + soft[c][1]) / 2)
+        out += _soften(line, min(sigma, len(line) / 5), False)[:-1]
+    return out
+
+
+def _clean_shape(cells, px):
+    """Joined pixels {(x, y)} (from 0, 0) as a white picture on clear, px screen pixels each, with
+    a pixel of room round it."""
+    fine = {(3 * x + i, 3 * y + j) for x, y in cells for i in range(3) for j in range(3)}
+    for x, y in cells:                                 # pixels that touch at a corner: joined there
+        for d in (1, -1):
+            if (x + d, y + 1) in cells and (x + d, y) not in cells and (x, y + 1) not in cells:
+                a = 3 * x + (3 if d > 0 else -1)
+                fine |= {(a, 3 * y + 2), (a - d, 3 * y + 3)}
+    n = 4                                              # drawn this much bigger, then brought down
+    z = px * n / 3
+    w, h = max(x for x, _ in cells) + 3, max(y for _, y in cells) + 3
+    s = pygame.Surface((w * px * n, h * px * n), pygame.SRCALPHA)
+    s.fill((255, 255, 255, 0))
+    rings = [[((x + 3) * z, (y + 3) * z) for x, y in _smooth_ring(r)] for r in _outline(fine)]
+    area = lambda r: sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(r, r[1:] + r[:1]))
+    for r in sorted(rings, key=area, reverse=True):    # the letter, then what is open in it
+        if len(r) > 2:
+            pygame.draw.polygon(s, (255, 255, 255, 255 if area(r) > 0 else 0), r)
+    return pygame.transform.smoothscale(s, (w * px, h * px))
+
+
+def clean_letters(letters, pal, box, px, kept):
+    """A page of the credits ({offset: colour}) at px screen pixels a pixel, only `box` of it: the
+    letters' faces with clean outlines in gold, a dark edge and a soft shadow. `kept`: shapes made
+    before."""
+    face = {(o % 320, o // 320) for o, c in letters.items() if sum(pal[c][:3]) > FACE}
+    size = (box.w * px, box.h * px)
+    white = pygame.Surface(size, pygame.SRCALPHA)
+    white.fill((255, 255, 255, 0))
+    left = set(face)
+    while left:                                        # one joined shape after the other
+        todo, shape = [left.pop()], set()
+        while todo:
+            x, y = todo.pop()
+            shape.add((x, y))
+            for q in ((x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1)):
+                if q in left:
+                    left.remove(q)
+                    todo.append(q)
+        x0, y0 = min(x for x, _ in shape), min(y for _, y in shape)
+        key = frozenset((x - x0, y - y0) for x, y in shape)
+        if key not in kept:
+            kept[key] = _clean_shape(key, px)
+        white.blit(kept[key], ((x0 - 1 - box.x) * px, (y0 - 1 - box.y) * px))
+    gold, rows = pygame.Surface(size, pygame.SRCALPHA), sorted({o // 320 for o in letters})
+    gold.fill((*FACE_FOOT, 255))
+    while rows:                                        # each line of text: its gold from top to foot
+        n = next((i for i in range(1, len(rows)) if rows[i] > rows[i - 1] + 1), len(rows))
+        top, high = (rows[0] - box.y) * px, n * px
+        for y in range(high):
+            f = y / high
+            gold.fill([round(a + (b - a) * f) for a, b in zip(FACE_TOP, FACE_FOOT)] + [255], (0, top + y, size[0], 1))
+        rows = rows[n:]
+    dark = tinted(white, FACE_EDGE)
+    edge = pygame.Surface(size, pygame.SRCALPHA)
+    edge.fill((*FACE_EDGE, 0))
+    ringed(edge, dark, (0, 0), max(1, round(0.62 * px)))
+    small = (max(1, size[0] // max(2, px)), max(1, size[1] // max(2, px)))
+    shadow = pygame.transform.smoothscale(pygame.transform.smoothscale(edge, small), size)
+    shadow.fill((255, 255, 255, 190), special_flags=pygame.BLEND_RGBA_MULT)
+    out = pygame.Surface(size, pygame.SRCALPHA)
+    out.fill((*FACE_EDGE, 0))
+    out.blit(shadow, (px, px))
+    out.blit(edge, (0, 0))
+    gold.blit(white, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    out.blit(gold, (0, 0))
+    return out
 
 
 def _indexed(pixels, pal):

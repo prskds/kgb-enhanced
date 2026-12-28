@@ -13,6 +13,7 @@ from kgb.gamefiles import CONSPIRACY, find_game  # noqa: E402
 
 CSP = find_game(CONSPIRACY)       # Conspiracy, the CD release (not in the repo)
 from kgb.remaster import Remaster, fingerprint, pictures  # noqa: E402
+from kgb.title import clean_letters  # noqa: E402
 
 
 def setUpModule():
@@ -92,6 +93,26 @@ class Patches(unittest.TestCase):
             self.assertEqual(rm.keys, {key})
             self.assertEqual(rm.hires(one).get_at((0, 0))[:3], (254, 254, 254))
 
+    def test_a_fine_edge_to_what_stands_in_front(self):
+        """Redrawn: beside a chair in front of him, a figure ends at the redrawn chair's own edge,
+        not in steps of the original's pixels; further in, the original's shape still counts."""
+        from kgb.display import SCREEN_H, SCREEN_W, Display
+        things = bytearray(SCREEN_W * SCREEN_H)
+        for y in range(SCREEN_H):                     # the original's chair: x 10 and on
+            for x in range(10, SCREEN_W):
+                things[y * SCREEN_W + x] = 1
+        size = (20 * 4, 20 * 4)
+        man, room, front = (pygame.Surface(size, pygame.SRCALPHA) for _ in range(3))
+        man.fill((0, 0, 250, 255))
+        room.fill((250, 0, 0, 255))
+        front.fill((255, 255, 255, 255))
+        front.fill((255, 255, 255, 0), (42, 0, 38, 80))   # the redrawn one: half a pixel on
+        front.fill((255, 255, 255, 0), (0, 0, 8, 80))     # (far from it: does not count)
+        big, near = Display._behind_things(man, front, room, things, 0, 0, 20, 20)
+        self.assertEqual([near.get_at((x, 5)) for x in range(6, 14)], [0, 0, 1, 1, 1, 1, 0, 0])
+        self.assertEqual([tuple(big.get_at((x, 20)))[:3] for x in (4, 41, 43)],
+                         [(0, 0, 250), (0, 0, 250), (250, 0, 0)])
+
     def test_the_look_changes_while_playing(self):
         """Settings > Graphics > Mode: Redrawn's pictures, then Enhanced's again."""
         from kgb.display import Display
@@ -100,6 +121,9 @@ class Patches(unittest.TestCase):
         class Plain:
             def __init__(self, v):
                 self.v = v
+
+            def front(self, surf, room=None, chapter=None):
+                return None
 
             def __bool__(self):
                 return True
@@ -131,6 +155,9 @@ class Patches(unittest.TestCase):
         from kgb.engine import SLOT, Engine
 
         class Green:
+            def front(self, surf, room=None, chapter=None):
+                return None
+
             def __bool__(self):
                 return True
 
@@ -494,6 +521,108 @@ class PieceCache(unittest.TestCase):
             self.assertEqual(got.a, 255)
             for g, w in zip(got, want):
                 self.assertAlmostEqual(g, w, delta=2)
+
+
+class OnGround(unittest.TestCase):
+    """An object of the inventory in Redrawn: no steps of the original's outline round it."""
+
+    def made(self, spot=None):
+        from kgb.display import Display
+        ref = pygame.Surface((8, 8), depth=24)
+        ref.fill((178, 142, 109))
+        shape, allow = pygame.mask.Mask((8, 8)), pygame.mask.Mask((8, 8), fill=True)
+        for x in range(2, 6):
+            for y in range(2, 6):
+                shape.set_at((x, y))
+                ref.set_at((x, y), (90, 20, 20))
+        if spot:
+            ref.set_at(spot, (0, 0, 0))
+        big = pygame.Surface((32, 32), pygame.SRCALPHA)
+        big.fill((20, 60, 200, 255), (12, 12, 8, 8))   # drawn anew: smaller than the original's
+        return big, Display._on_ground(big, ref, shape, allow, 0, 0)
+
+    def test_the_ground_shows_where_the_new_outline_is_inside(self):
+        _, out = self.made()
+        self.assertEqual(tuple(out.get_at((9, 9))), (178, 142, 109, 255))
+        self.assertEqual(tuple(out.get_at((15, 15))), (20, 60, 200, 255))
+
+    def test_on_a_picture_it_stays_as_it_was(self):
+        big, out = self.made((0, 7))
+        self.assertIs(out, big)
+
+
+class CleanLetters(unittest.TestCase):
+    """The credits' letters with clean outlines (Redrawn)."""
+
+    def draw(self, cells, px=6, kept=None):
+        pal = [(0, 0, 0), (250, 230, 120)] + [(0, 0, 0)] * 254
+        letters = {y * 320 + x: 1 for x, y in cells}
+        return clean_letters(letters, pal, pygame.Rect(0, 0, 40, 30), px, {} if kept is None else kept)
+
+    def test_a_letter_stays_where_it_is_and_its_hole_stays_open(self):
+        ring = {(x, y) for x in range(10, 20) for y in range(8, 20)} - \
+               {(x, y) for x in range(13, 17) for y in range(11, 17)}
+        s = self.draw(ring)
+        self.assertEqual(s.get_size(), (240, 180))
+        gold = lambda x, y: s.get_at((x * 6 + 3, y * 6 + 3))[0] > 150 and s.get_at((x * 6 + 3, y * 6 + 3))[3] == 255
+        self.assertTrue(gold(11, 13) and gold(18, 13) and gold(15, 9) and gold(15, 18))
+        self.assertFalse(gold(15, 14))                 # the hole
+        self.assertEqual(s.get_at((2, 2))[3], 0)       # far away: nothing
+
+    def test_a_slope_has_no_steps(self):
+        slope = {(x + y // 2, y) for y in range(4, 24) for x in range(8, 12)}
+        s, left = self.draw(slope), []
+        for y in range(9 * 6, 19 * 6):
+            left.append(next(x for x in range(240) if s.get_at((x, y))[0] > 150))
+        self.assertLessEqual(max(b - a for a, b in zip(left, left[1:])), 2)      # a step was 6
+
+    def test_a_shape_is_made_once(self):
+        kept = {}
+        bar = {(x, y) for x in range(3) for y in range(8)}
+        self.draw({(x + 5, y + 5) for x, y in bar} | {(x + 15, y + 9) for x, y in bar}, kept=kept)
+        self.assertEqual(len(kept), 1)
+
+
+@unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy/)")
+class TalkingAhead(unittest.TestCase):
+    def test_mouths_made_ahead_are_the_same(self):
+        """The mouths made ready beside the game look as those made on demand, and none is left
+        to be made while the line is shown."""
+        import threading
+        from unittest import mock
+        from kgb.display import Display
+        from kgb.engine import Engine, Message
+
+        def play(ahead):
+            eng = Engine(CSP, 1, 42)
+            eng.options["graphics"] = "redrawn"
+            line = Message("Good morning, captain.", 57)
+            line.portrait = "GALU"
+            eng.messages[:] = [line]
+            d = Display(eng.game, animate=True)
+            d.hires_k, d.soft = 4, True
+            if not ahead:
+                d._warm = lambda *a: None
+            shown, late = [], 0
+            for i in range(14):
+                with mock.patch("pygame.time.get_ticks", return_value=5000 + 150 * i):
+                    frame = d.compose(eng, None, 5000 + 150 * i)
+                    w = pygame.Surface((1280, 800))
+                    w.blit(pygame.transform.scale(frame, (1280, 800)), (0, 0))
+                    before = len(d.__dict__.get("_rm_made", ()))
+                    d.draw_remaster(w, frame, 4, 0, 0)
+                late += (len(d._rm_made) - before) if i else 0
+                shown.append(pygame.image.tobytes(w, "RGB"))
+                if i == 0:
+                    for t in threading.enumerate():
+                        if t.daemon and t is not threading.main_thread():
+                            t.join(30)
+            return shown, late
+
+        ahead, late = play(True)
+        demand, _ = play(False)
+        self.assertEqual(ahead, demand)
+        self.assertEqual(late, 0)
 
 
 if __name__ == "__main__":

@@ -131,7 +131,7 @@ class Smooth:
             b, fb = self._big_scene(eng, second, people)
             s = e.cache["soft"] = {"k": k, "a": a, "b": b, "fa": fa, "fb": fb, "fresh": True}
             if e.kind in ("in", "out"):
-                self._cut_figure(s, a, b)
+                self._cut_figure(s, a, b, k, eng.options.get("graphics") == "redrawn")
                 s["door"] = DOOR_MS if e.door and s["cut"] else 0
                 e.duration = FIGURE_MS + s["door"]
             else:
@@ -144,20 +144,72 @@ class Smooth:
         return (s["fa"] if (t < e.duration / 2) != (e.kind == "out") else s["fb"]).copy()
 
     @staticmethod
-    def _cut_figure(s, a, b):
-        """The figure alone: what differs between the room with and without them."""
+    def _figure_mask(fa, fb):
+        """The figure's own game pixels: what differs between the two frames of the game's own
+        picture, and what that closes in (a brown coat on a brown wall has pixels of its colour)."""
+        m = pygame.mask.from_threshold(fb, (0, 0, 0, 0), (1, 1, 1, 255), fa)
+        m.invert()
+        m.erase(pygame.mask.Mask((SCREEN_W, SCREEN_H - VIEW_H), fill=True), (0, VIEW_H))   # the panel
+        rest = m.copy()
+        rest.invert()
+        for part in rest.connected_components():
+            box = part.get_bounding_rects()[0]
+            if box.x > 0 and box.y > 0 and box.right < SCREEN_W and box.bottom < VIEW_H:
+                m.draw(part, (0, 0))
+        return m
+
+    @classmethod
+    def _cut_figure(cls, s, a, b, k, anew=False):
+        """What differs between the room with and without them, in two pieces: the figure, which
+        moves, and all of it as it stands ("ring"), which only fades. A redrawn figure has a strip
+        of the room painted around it: moved along, that showed as blocks of wall beside them.
+        `anew`: the figure has an outline of its own, not the original's."""
         m = pygame.mask.from_threshold(b, (0, 0, 0, 0), (1, 1, 1, 255), a)
         m.invert()
-        s["cut"] = None
+        s["cut"] = s["ring"] = None
         rects = m.get_bounding_rects()
-        if rects:
-            box = rects[0].unionall(rects[1:])
-            cut = b.subsurface(box).convert_alpha()
-            only = pygame.mask.Mask(box.size)
-            only.draw(m, (-box.x, -box.y))
-            cut.blit(only.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0)), (0, 0),
-                     special_flags=pygame.BLEND_RGBA_MULT)
-            s["cut"], s["box"] = cut, box
+        if not rects:
+            return
+        box = rects[0].unionall(rects[1:])
+        only = pygame.mask.Mask(box.size)
+        only.draw(m, (-box.x, -box.y))
+        ring = b.subsurface(box).convert_alpha()
+        cut = ring.copy()
+        ring.blit(only.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0)), (0, 0),
+                  special_flags=pygame.BLEND_RGBA_MULT)
+        own = cls._figure_mask(s["fa"], s["fb"]).to_surface(setcolor=(255, 255, 255, 255),
+                                                            unsetcolor=(255, 255, 255, 0))
+        own = pygame.transform.smoothscale(own, (SCREEN_W * k, SCREEN_H * k)).subsurface(box)
+        if anew:
+            own = cls._own_edge(own, a.subsurface(box), b.subsurface(box), k)
+        cut.blit(own, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        s["cut"], s["ring"], s["box"] = cut, ring, box
+
+    @staticmethod
+    def _own_edge(own, a, b, k):
+        """The shape of a figure drawn anew: where it is clearly not the room, with the middle of
+        the original's (a coat may have the wall's colour), without holes."""
+        w, h = own.get_size()
+        core = pygame.mask.from_surface(own, 250)
+        for d in ((-k, 0), (k, 0), (0, -k), (0, k)):  # the original's, a pixel and more smaller
+            core = core.overlap_mask(core, d)
+        m = pygame.mask.from_threshold(b, (0, 0, 0, 0), (26, 26, 26, 255), a)
+        m.invert()
+        m.draw(core, (0, 0))
+        shape = pygame.mask.Mask((w, h))
+        for part in m.connected_components(4 * k):    # specks of the painted strip are not
+            if part.overlap(core, (0, 0)):
+                shape.draw(part, (0, 0))
+        out = pygame.mask.Mask((w + 2, h + 2), fill=True)
+        out.erase(shape, (1, 1))
+        out = out.connected_component((0, 0))         # all that the outside runs into
+        shape.fill()
+        shape.erase(out, (-1, -1))
+        img = shape.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(255, 255, 255, 0))
+        if w < 4 or h < 4:
+            return img
+        return pygame.transform.smoothscale(          # a soft edge
+            pygame.transform.smoothscale(img, (max(1, w // 2), max(1, h // 2))), (w, h))
 
     def _draw_rooms(self, window, k, ox, oy, level=1.0):
         """After the frame is on the window at k times, before the redraws: the view of the
@@ -211,8 +263,28 @@ class Smooth:
             if door:
                 far = e.door[0] - box.centerx / k
                 shift = round(max(-GLIDE, min(GLIDE, far)) * k * (1 - there))
-            s["cut"].set_alpha(round(255 * there))
-            view.blit(s["cut"], (box.x + shift, box.y))
+            if shift:                                 # (else the ring has the figure in it)
+                ring = s["around"] if "around" in s else self._around(s, k)
+                ring.set_alpha(round(255 * there))
+                view.blit(ring, box)
+            piece = s["cut"] if shift else s["ring"]
+            piece.set_alpha(round(255 * there))
+            view.blit(piece, (box.x + shift, box.y))
+
+    @staticmethod
+    def _around(s, k):
+        """The strip around the figure, without the figure and its painted edge."""
+        out = s["ring"].copy()
+        core = pygame.mask.from_surface(s["cut"], 1)
+        own = core.copy()
+        for x in (-k, 0, k):
+            for y in (-k, 0, k):
+                own.draw(core, (x, y))
+        own.invert()
+        out.blit(own.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0)), (0, 0),
+                 special_flags=pygame.BLEND_RGBA_MULT)
+        s["around"] = out
+        return out
 
     @staticmethod
     def _draw_outline(surf, k, r, strength):

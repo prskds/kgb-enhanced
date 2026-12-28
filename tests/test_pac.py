@@ -817,6 +817,37 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.darkness(34), 2)
         self.assertIsNotNone(eng.match_light())
 
+    def test_the_letters_of_redrawn(self):
+        """Redrawn at the screen's resolution: the game's letters as clean strokes, as wide;
+        Enhanced and Classic, and a 1x frame, keep the game's letters. Switching goes both ways."""
+        import pygame
+        from kgb import display as D
+        pygame.init()
+        pygame.display.set_mode((960, 600))
+        eng = self.engine(1, 44)
+        eng.messages.clear()
+        eng.settings_menu()
+        d = D.Display(CSP, animate=False)
+        for look, k, new in (("redrawn", 3, True), ("enhanced", 3, False), ("redrawn", 0, False),
+                             ("redrawn", 8, True), ("classic", 0, False)):
+            eng.options["graphics"], d.hires_k = look, k
+            d.compose(eng, (100, 70), None)
+            self.assertEqual(d.small.clean is not None, new, (look, k))
+            self.assertEqual(d.big.clean is not None, new, (look, k))
+            if k:
+                window = pygame.Surface((320 * k, 200 * k))
+                d.draw_hires(window, k, 0, 0)
+                clock = [op for op in d._ops if op[5] == "clock"]
+                self.assertEqual(bool(clock), new)
+        eng.options["graphics"], d.hires_k = "redrawn", 8
+        d.compose(eng, (100, 70), None)
+        font = d.speech_font()
+        for line in font.wrap("Whoever arranged your transfer either has a strange sense of "
+                              "humour or hates your guts!", 200):
+            self.assertLessEqual(font.width(line), 200)
+            img, m = d.hires_text(font, line, D.WHITE, "edge", 8)
+            self.assertLessEqual(img.get_width() - 2 * m, font.width(line) * 8 + 2 * font.px)
+
     def test_speech_stays_inside_its_band(self):
         """A speaker right of the middle but not at the edge (the twins at the landing doors):
         the text is wrapped to the band and kept inside it."""
@@ -1202,6 +1233,40 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.playing(50).kind, "intro")
         self.assertIsNotNone(eng.view_scene())
         eng.frame()
+
+    def test_rita_asks_who_you_are_at_once(self):
+        """In the cell, talking to Rita opens "My name's Rita. Who are you?" at once (in the
+        original only after five minutes or her four brush-offs), once, in every copy; the
+        timed event then says nothing more."""
+        from kgb import vm as V
+        from kgb.engine import Engine
+        for game in (CSP, DSK, GAME):
+            eng = Engine(game, 1, 32)
+            vm = eng.vm
+            eng.messages.clear()
+            vm.data[vm.record(1, 60) + V.CHR_ROOM] = 32
+            for slot in vm._sched_slots():                       # not Vovlov's office's events
+                vm.data[slot] = 0
+            eng.enter(32)                                        # (the floppy starts in his office)
+            asked = vm.data[vm.cur + 0x31]                       # (and asks for a codename: right)
+            vm.data[vm.cur + 0x47] = vm.field(4, asked, 6)
+            eng.messages.clear()
+            day, hour, minute = vm.clock[:3]
+            vm.schedule(day, hour, minute + 5, 36)
+            eng.do(V.TALK, V.CHR, 60)
+            said = [str(m) for m in eng.messages]
+            asks = "My name's Rita. Who are you? What's happening here?"
+            self.assertIn(asks, said)
+            entry, _, _, kids = next(c for c in vm.choices()
+                                     if eng._choice_text(c[1]) == "How did you get here?")
+            eng.messages.clear()
+            eng.choose(entry, kids)
+            self.assertIn("That nice-looking boy, Romeo, invited me.", " ".join(map(str, eng.messages)))
+            eng.messages.clear()
+            vm.advance(minutes=6)
+            eng._settle()
+            self.assertNotIn(asks, [str(m) for m in eng.messages])
+            self.assertFalse([e for e in vm.scheduled() if e[3] == 36])
 
     def test_rita_blames_the_american_when_spared(self):
         """In the cell, the man in denim asks whether to break Rita's neck. "Good idea!": she
@@ -1777,6 +1842,67 @@ class Conversations(unittest.TestCase):
         self.assertIs(eng.playing(1000 + e.duration - 1), e)     # still going
         self.assertIsNone(eng.playing(1000 + e.duration))        # then it is over
         self.assertTrue(eng.messages[0].startswith("Excellent officer!"))
+
+    def test_only_the_figure_slides(self):
+        """Someone going to a door slides alone: the strip of room painted around a redrawn figure
+        stays where it is (it went along, as blocks of wall beside them)."""
+        import pygame
+        from kgb.smooth import Smooth
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        k = 4
+        fa, fb = pygame.Surface((320, 200)), pygame.Surface((320, 200))
+        for f in (fa, fb):
+            f.fill((90, 90, 90))
+        fb.fill((200, 40, 40), (100, 40, 20, 60))                 # the figure
+        fb.fill((90, 90, 90), (105, 60, 4, 4))                    # a piece of it in the wall's colour
+        a = pygame.transform.scale(fa, (320 * k, 200 * k)).subsurface((0, 0, 320 * k, 149 * k)).copy()
+        b = a.copy()
+        b.fill((60, 120, 60), (96 * k, 36 * k, 28 * k, 68 * k))   # the painted strip
+        b.fill((200, 40, 40), (100 * k, 40 * k, 20 * k, 60 * k))
+        s = {"fa": fa, "fb": fb}
+        Smooth._cut_figure(s, a, b, k)
+        x, y = s["box"].topleft
+        self.assertEqual(s["cut"].get_at((97 * k - x, 50 * k - y)).a, 0)       # the strip is not in it
+        self.assertEqual(s["cut"].get_at((110 * k - x, 50 * k - y)).a, 255)
+        self.assertEqual(s["cut"].get_at((107 * k - x, 62 * k - y)).a, 255)    # no hole
+        ring = Smooth._around(s, k)
+        self.assertEqual(ring.get_at((97 * k - x, 50 * k - y)).a, 255)
+        self.assertEqual(ring.get_at((110 * k - x, 50 * k - y)).a, 0)
+        self.assertEqual(s["ring"].get_at((110 * k - x, 50 * k - y)).a, 255)   # as they stand: all of it
+
+    def test_a_figure_drawn_anew_keeps_its_own_outline(self):
+        """Redrawn: a figure wider than the original's is shown whole, standing (its edge was cut
+        off in steps) and going to a door (only the original's silhouette moved)."""
+        import pygame
+        from kgb.display import Display
+        from kgb.smooth import Smooth
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        pygame.display.init()
+        pygame.display.set_mode((320, 200))
+        big = pygame.Surface((80, 40), pygame.SRCALPHA)
+        big.fill((200, 40, 40, 255), (16, 0, 37, 40))             # to a quarter of pixel 13
+        on = Display._drawn_on(big, 20, 10)
+        self.assertEqual([x for x in range(20) if on.get_at((x, 5))], list(range(4, 14)))
+        k = 4
+        fa = pygame.Surface((320, 200))
+        fa.fill((90, 90, 90))
+        fb = fa.copy()
+        fb.fill((200, 40, 40), (100, 40, 20, 60))                 # the original's figure
+        a = pygame.transform.scale(fa, (320 * k, 200 * k)).subsurface((0, 0, 320 * k, 149 * k)).copy()
+        b = a.copy()
+        b.fill((96, 86, 92), (92 * k, 36 * k, 40 * k, 68 * k))    # the strip: nearly the room's colour
+        b.fill((200, 40, 40), (100 * k, 40 * k, 24 * k, 60 * k))  # the new one, 4 pixels wider
+        b.fill((90, 90, 90), (108 * k, 60 * k, 4 * k, 4 * k))     # a piece in the wall's colour
+        for anew, there in ((True, 255), (False, 0)):
+            s = {"fa": fa, "fb": fb}
+            Smooth._cut_figure(s, a, b, k, anew)
+            x, y = s["box"].topleft
+            alpha = lambda gx, gy: s["cut"].get_at((gx * k - x, gy * k - y)).a
+            self.assertEqual(alpha(122, 70), there, anew)
+            self.assertEqual(alpha(110, 62), 255)
+            self.assertEqual(alpha(127, 70), 0)
 
     def test_vovlov_fetches_you(self):
         """Straight to Vovlov's door: he comes out (rectangle from door 109, then he fades in),
