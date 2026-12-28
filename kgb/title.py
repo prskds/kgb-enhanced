@@ -83,7 +83,8 @@ def credit_pages(text):
 
 
 class Opening:
-    def __init__(self, game, display):
+    def __init__(self, game, display, landing=None):
+        """`landing`: how long the title takes to come together, ms (Redrawn: see Landing)."""
         self.game = game
         self.parts = []                     # (kind, start ms, length ms, payload)
         self.sections = []                  # where each part a click skips begins, ms
@@ -112,8 +113,9 @@ class Opening:
             self.sections.append(t)
             pal, frames, imgs = title_frames(game)
             self.pal = pal
+            self.landing_at = t
             for img in imgs[:-1]:
-                add("frame", SEK_FRAME_TICKS, img)
+                add("frame", SEK_FRAME_TICKS, img, landing and landing / (len(imgs) - 1))
             self.title = imgs[-1]
             self.music_at = t
             add("frame", HOLD_TICKS, imgs[-1])
@@ -283,6 +285,113 @@ class _Credits:
         return self._cache[1]
 
 
+LANDING_MS = 1000                      # Redrawn: the title comes together this long
+LANDING_STEP = 1000 / 60
+
+
+def lands(patches):
+    """Whether these pictures have the title's parts, for Landing."""
+    return isinstance(patches, Redrawn) and any(k.endswith("@star") for k in patches.keys)
+
+
+def _between(values, u):
+    """A row of values (numbers or tuples) at u, between two of them."""
+    i = max(0, min(len(values) - 2, int(u)))
+    f = max(0.0, min(1.0, u - i))
+    a, b = values[i], values[i + 1]
+    if isinstance(a, tuple):
+        return tuple(p + (q - p) * f for p, q in zip(a, b))
+    return a + (b - a) * f
+
+
+class Landing:
+    """The port's own (Redrawn): the title's star unfolds and "KGB" comes down on it in one smooth
+    movement. The original has ten pictures for all of it, the letters in the last three. The parts
+    are patches of the last of them ("<fingerprint>@star" ...); each moves as in the ten, the
+    letters slowing down to where they stay. Made at 1280x800, each moment once."""
+    SIZE = (1280, 800)
+    # In the ten pictures (320x200): the star's size; the hammer and sickle, where and how large;
+    # how far the sword shows; the letters' shadow on the wall (left, right, top, bottom).
+    STAR = (.05, .21, .38, .54, .705, .85, .96, 1, 1, 1)
+    HAMMER = ((166, 45, .75), (167, 45, .85), (167, 45, .86), (167, 44, .87), (167, 43, .92),
+              (167.5, 41, .96), (168, 40, .98), (169, 38, .99), (170, 36, 1), (170.5, 35.1, 1))
+    SWORD = (0, 0, 0, .6, .8, .92, 1, 1, 1, 1)
+    SHADOW = ((0, 253, 89, 175), (0, 253, 89, 175), (0, 247, 90, 174), (0, 240, 91, 173),
+              (3, 234, 93, 171), (10, 225, 95, 169), (20, 217, 97, 166), (34, 212, 101, 163),
+              (36, 208, 104, 160), (36, 208, 104, 160))
+    CENTRE, EMBLEM = (175.9, 78.3), (170.5, 35.1)     # the star's and the emblem's own middle
+    FROM, NEAR = (430, -700), 1.5                     # where the letters come from; how much larger
+
+    def __init__(self, title, patches):
+        self.steps = int(LANDING_MS / LANDING_STEP)
+        self.made = {}
+        self.parts, self.dark = {}, {}
+        for name in ("wall", "star", "sword", "hammer", "letters"):
+            big = patches.hires(title, room=name)
+            if name == "wall":
+                self.wall = big.convert(24)
+                continue
+            box = big.get_bounding_rect()
+            piece = big.subsurface(box).copy()
+            shade = piece.copy()
+            shade.fill((0, 0, 0, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            self.parts[name], self.dark[name] = (piece, box), shade
+        self.end = patches.hires(title).convert(24)
+
+    def _lay(self, out, name, size, own, at, fall, dark, level=1.0):
+        """A part `size` as large, its point `own` at `at` (1280x800), over its shadow."""
+        piece, box = self.parts[name]
+        shade = self.dark[name]
+        if size != 1:
+            to = max(1, round(box.w * size)), max(1, round(box.h * size))
+            piece = pygame.transform.smoothscale(piece, to)
+            shade = pygame.transform.smoothscale(shade, to)
+        x, y = round(at[0] + (box.x - own[0]) * size), round(at[1] + (box.y - own[1]) * size)
+        shade.set_alpha(round(255 * dark * level))
+        out.blit(shade, (x + round(fall[0]), y + round(fall[1])))
+        if level < 1:
+            piece = piece.copy()
+            piece.set_alpha(round(255 * level))
+        out.blit(piece, (x, y))
+
+    def at(self, ms):
+        """The title `ms` after it began to come together."""
+        i = max(0, min(self.steps, round(ms / LANDING_STEP)))
+        if i not in self.made:
+            self.made[i] = self._make(i / self.steps)
+        return self.made[i]
+
+    def _make(self, t):
+        out = self.wall.copy()
+        f = min(1.0, t / 0.62)                        # the star, first
+        u = 9 * f * f * (3 - 2 * f)
+        v = max(0.0, (t - 0.36) / 0.64)               # then the letters, slowing down
+        far = (1 - v) ** 3
+        x1, x2, y1, y2 = (4 * n for n in _between(self.SHADOW, u))
+        shade = pygame.transform.smoothscale(self.dark["letters"], (round(x2 - x1), round(y2 - y1)))
+        shade.set_alpha(224)
+        out.blit(shade, (x1, y1))
+        size = _between(self.STAR, u)
+        q = max(size, .25)
+        c, e = tuple(4 * n for n in self.CENTRE), tuple(4 * n for n in self.EMBLEM)
+        self._lay(out, "star", size, c, (4 * (168 + 7.9 * size), 4 * (85 - 6.7 * size)), (-13 * q, 15 * q), .8)
+        level = _between(self.SWORD, u)
+        if level:
+            self._lay(out, "sword", 1, (0, 0), (0, 0), (-5, 8), .45, level)
+        x, y, size = _between(self.HAMMER, u)
+        self._lay(out, "hammer", size, e, (4 * x, 4 * y), (-5, 6), .6)
+        if v:
+            mid = self.parts["letters"][1].center
+            self._lay(out, "letters", 1 + self.NEAR * far, mid,
+                      (mid[0] + self.FROM[0] * far, mid[1] + self.FROM[1] * far),
+                      (-8 - 60 * far, 13 + 90 * far), .35)
+        if t > 0.86:                                  # into the finished picture
+            end = self.end.copy()
+            end.set_alpha(round(255 * min(1.0, (t - 0.86) / 0.12)))
+            out.blit(end, (0, 0))
+        return out
+
+
 class Sharp:
     """The opening for Enhanced graphics, at k times: the redrawn logos and title (`patches`,
     None: the original pictures), the rings before Cryo's logo without steps, and the credits
@@ -296,6 +405,8 @@ class Sharp:
         self.clean = isinstance(patches, Redrawn)
         self._shapes = {}                             # a letter's pixels -> it with clean outlines
         self._big = {}                                # id of a picture -> it at k times
+        self._landing = None                          # the title coming together (Redrawn)
+        self._lands = lands(patches) and opening.title is not None
         self._logos = {}                              # a shot's pixels -> its logo, where
         self._page = (None, None, None)               # the page's letters, where, over the title
         self._last = (None, None)
@@ -333,8 +444,21 @@ class Sharp:
                 self._logo(*img)
                 yield True
             elif kind in ("logo", "frame") and id(img) not in self._big:
+                if kind == "frame" and self._lands and img is not self.o.title:
+                    continue
                 self._at_size(img)
                 yield kind == "logo"
+        if self._lands:
+            land = self._land()
+            yield False
+            for i in range(land.steps + 1):
+                land.at(i * LANDING_STEP)
+                yield False
+
+    def _land(self):
+        if self._landing is None:
+            self._landing = Landing(self.o.title, self.patches)
+        return self._landing
 
     def frame(self, t):
         """The picture at t ms, at k times; None: nothing to show (Opening.frame)."""
@@ -345,7 +469,10 @@ class Sharp:
         if kind == "hnm":
             return self._shot(*img)
         if kind == "credit":
+            self._landing = None                      # (it comes once; its pictures are large)
             return self._credits(img[0], img[1], (t - start) / length if length else 1.0)
+        if kind == "frame" and self._lands and img is not self.o.title:
+            return pygame.transform.smoothscale(self._land().at(t - self.o.landing_at), self.size)
         return self._at_size(img)
 
     def _shot(self, pixels, pal):

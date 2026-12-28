@@ -458,9 +458,51 @@ class Display(Smooth):
                 self._glows.append((mask, warm))
         return self._glows
 
-    def hiding_sign(self, out, eng):
+    def _in_front_of(self, eng, scene, at, size, scale):
+        """The people of a scene as they cover a spot of the view (white, their alpha), at 1x or
+        4x; None if nobody does. Not where something of the room stands before them: that is
+        what you hide behind."""
+        from .pac import _shown, draw_part
+        from .remaster import people_parts, sprite_surface
+        room, here = scene[:2]
+        pack, R = eng.pack, eng.pack.room(room)
+        spot, got = pygame.Rect(at, size), None
+        hide, show = eng.scene_sprites((room, here))
+        people = people_parts(R, hide, show)
+        for i, p in people:
+            spr = pack.sprite(p.bank, p.frame, p.shrink)
+            if spr is None or not spr.pixels or not spot.colliderect((p.x, p.y), (spr.w, spr.h)):
+                continue
+            tile = sprite_surface(pack, p, eng.pal)
+            if tile is None:
+                continue
+            pic = None
+            if scale > 1:
+                where = {"room": room, "chapter": eng.chapter} if self.__dict__.get("_look_new") else {}
+                pic = self._patches().hires(tile, **where)
+            if pic is None:
+                pic = pygame.transform.scale(tile, (tile.get_width() * scale, tile.get_height() * scale))
+            alpha = pygame.Surface(pic.get_size(), pygame.SRCALPHA)
+            alpha.blit(pygame.transform.flip(pic, p.hflip, p.vflip), (0, 0))
+            pic = alpha
+            pic.fill((255, 255, 255, 0), special_flags=pygame.BLEND_RGBA_MAX)
+            things = bytearray(SCREEN_W * SCREEN_H)
+            for j, q in enumerate(R.parts[i + 1:], i + 1):
+                sid = q.sprite_word & 0x3FF
+                if sid not in hide and all(j != n for n, _ in people):
+                    draw_part(things, pack, _shown(q) if sid in show else q, R.clip)
+            before = self._mask8(things, p.x, p.y, *tile.get_size()).to_surface(
+                setcolor=(0, 0, 0, 255), unsetcolor=(0, 0, 0, 0))
+            pic.blit(pygame.transform.scale(before, pic.get_size()), (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+            if got is None:
+                got = pygame.Surface((size[0] * scale, size[1] * scale), pygame.SRCALPHA)
+                got.fill((255, 255, 255, 0))
+            got.blit(pic, ((p.x - at[0]) * scale, (p.y - at[1]) * scale))
+        return got
+
+    def hiding_sign(self, out, eng, scene=None):
         """You are hidden: a sign over the place (SPRITES frame 21), also while people come
-        and go in the room."""
+        and go in the room (`scene`), who pass in front of it."""
         if eng.mode or not eng.hiding():
             return
         from .engine import HIDING_FRAME
@@ -469,6 +511,24 @@ class Display(Smooth):
             at = eng.hiding_spot(*sign.get_size())
             if at:
                 hires = self._patches().hires(sign) if self._remaster_on(eng) else None
+                scene = scene or eng.view_scene()
+                key = (scene[0], tuple(sorted(scene[1].items())), at, id(sign), id(hires))
+                cut = self.__dict__.setdefault("_sign_cut", {})
+                if key not in cut:
+                    if len(cut) > 40:
+                        cut.clear()
+                    made = []
+                    for pic, scale in ((sign, 1), (hires, 4)):
+                        over = pic and self._in_front_of(eng, scene, at, sign.get_size(), scale)
+                        if over:                      # (white where they are: taken off its alpha)
+                            over.fill((0, 0, 0, 255), special_flags=pygame.BLEND_RGBA_MULT)
+                            rest = pygame.Surface(pic.get_size(), pygame.SRCALPHA)
+                            rest.blit(pic, (0, 0))
+                            rest.blit(over, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+                            pic = rest
+                        made.append(pic)
+                    cut[key] = made, (sign, hires)    # (kept with it: the key has their ids)
+                sign, hires = cut[key][0]
                 if hires is None:
                     out.blit(sign, at)
                 else:                                 # its redrawn picture over the room's; the
@@ -710,7 +770,7 @@ class Display(Smooth):
             return
         dark = eng.scene_dark(scene) if dark is None else dark
         here = tuple(sorted(scene[1].items()))
-        key = ("scene", id(eng.pack), room, here, dark)
+        key = ("scene", id(eng.pack), room, here, dark, self.__dict__.get("_floating"))
         cache = self._rm_cache
         if key not in cache:
             if len(cache) > 300:
@@ -762,11 +822,17 @@ class Display(Smooth):
             return out
         exp = self.rgb(eng, eng.screen_for((room, here), dark))
         lit = self.rgb(eng, eng.screen_for((room, here), 0)) if dark else exp
+        if self.__dict__.get("_look_new") and hires is not None:
+            shadow = self._ground_shadow(eng, (room, here), skip=self.__dict__.get("_floating"))
+            if shadow:                                # (the room is out[0], what is behind people too)
+                hires = hires.copy()
+                hires.blit(shadow[0], shadow[1], special_flags=pygame.BLEND_RGB_MULT)
+                out[0] = (out[0][0], hires) + out[0][2:]
         cx1, cy1, cx2, cy2 = R.clip
         mans = {i for i, _ in people}
         behind = None                                 # Redrawn: the room and who is drawn so far
         if self.__dict__.get("_look_new") and hires is not None:
-            behind, wall = hires.copy(), self._room_hires(eng, room)
+            behind, wall = hires.copy(), hires
         for i, p in people:
             tile = sprite_surface(pack, p, eng.pal)
             where = {}
@@ -832,6 +898,61 @@ class Display(Smooth):
             out.append((exp.subsurface(rect).copy(), big, (x1, y1), dark, allow,
                         lit.subsurface(rect).copy()))
         return out
+
+    GROUND = 0.6                                      # how dark the shadow under someone is
+
+    def _ground_shadow(self, eng, scene, only=None, skip=None):
+        """Redrawn, the port's own: the soft shadow on the floor under the people of a scene
+        (`only` one of them, all but `skip`): (picture to multiply the view at 4x with, where),
+        or None. A foot behind something of the room throws none."""
+        from .pac import _shown, draw_part
+        from .remaster import people_parts, sprite_surface
+        room, here = scene
+        patches = self._patches()
+        if not getattr(patches, "grounds", None):
+            return None
+        pack, R = eng.pack, eng.pack.room(room)
+        hide, show = eng.scene_sprites((room, here))
+        people = dict(people_parts(R, hide, show))
+        sprite = lambda who: here[who] & 0x3FF if who in here else None
+        ovals, things = [], bytearray(SCREEN_W * SCREEN_H)
+        for i in range(len(R.parts) - 1, min(people, default=0) - 1, -1):
+            p = R.parts[i]
+            sid = p.sprite_word & 0x3FF
+            if i not in people:
+                if sid in show or sid not in hide:    # drawn after them: in front
+                    draw_part(things, pack, _shown(p) if sid in show else p, R.clip)
+                continue
+            if only is not None and sid != sprite(only) or skip is not None and sid == sprite(skip):
+                continue
+            tile = sprite_surface(pack, p, eng.pal)
+            for x, y, rx, ry in patches.ground(tile) if tile is not None else ():
+                x = p.x + (tile.get_width() - x if p.hflip else x)
+                y += p.y
+                at = min(VIEW_H - 1, max(0, int(y) - 1)) * SCREEN_W + min(SCREEN_W - 1, max(0, int(x)))
+                if not things[at]:
+                    ovals.append((x, y, rx, ry))
+        view = pygame.Rect(0, 0, SCREEN_W * 4, VIEW_H * 4)
+        rects = [pygame.Rect(round((x - rx) * 4), round((y - ry) * 4), max(2, round(rx * 8)),
+                             max(2, round(ry * 8))) for x, y, rx, ry in ovals]
+        box = rects[0].unionall(rects[1:]).clip(view) if rects else None
+        if not box:
+            return None
+        if "_oval" not in self.__dict__:
+            n = 64
+            px = bytearray()
+            for yy in range(n):
+                for xx in range(n):
+                    r = ((xx + .5) / n * 2 - 1) ** 2 + ((yy + .5) / n * 2 - 1) ** 2
+                    f = self.GROUND * min(1, max(0, 1.25 * (1 - r))) ** 0.8
+                    px += bytes((round(255 * (1 - f)), round(255 * (1 - .97 * f)), round(255 * (1 - .9 * f))))
+            self._oval = pygame.image.frombuffer(bytes(px), (n, n), "RGB").copy()
+        out = pygame.Surface(box.size, 0, 24)
+        out.fill((255, 255, 255))
+        for r in rects:
+            out.blit(pygame.transform.smoothscale(self._oval, r.size), (r.x - box.x, r.y - box.y),
+                     special_flags=pygame.BLEND_RGB_MIN)
+        return out, box
 
     @staticmethod
     def _drawn_on(big, w, h):
@@ -1325,7 +1446,10 @@ class Display(Smooth):
         portrait is nearly all clear, and laying a clear picture of the screen's size over it
         every frame takes long."""
         comp, shows = self._remaster_piece(*args)
-        return comp.subsurface(shows).copy() if shows.w else None, shows
+        if not shows.w:
+            return None, shows
+        part = comp.subsurface(shows)                 # (a copy only where it saves much room)
+        return part if shows.w * shows.h * 2 > comp.get_width() * comp.get_height() else part.copy(), shows
 
     def _warm(self, talk, below, box, k, dark, shades, seen):
         """Someone speaks: their other mouths are made ready beside the game (each took several
@@ -1401,12 +1525,25 @@ class Display(Smooth):
         fine = max(4, hw // ref.get_width())          # (a little picture has more than 4)
         sub = hires.subsurface((0, 0, min(hw, w * fine), min(hh, h * fine)))
         size = (w * k, h * k)
-        full = sub if sub.get_size() == size else pygame.transform.smoothscale(sub, size)
-        full = full.convert_alpha()
-        pic = full.copy()
-        if dark in self.DARK_MULT:
-            v = self.DARK_MULT[dark]
-            pic.fill((v, v, v, 255), special_flags=pygame.BLEND_RGBA_MULT)
+        # A large picture is kept as enlarged and darkened: a line of text coming up over the room
+        # had every one of them made again in one frame. (Not from the thread of _warm.)
+        big = None if glow or w * h < 8000 or threading.current_thread() is not threading.main_thread() \
+            else self.__dict__.setdefault("_big_ones", {})
+        name = id(hires), w, h, k, dark
+        got = big.pop(name, None) if big is not None else None
+        if got is None:
+            full = sub if sub.get_size() == size else pygame.transform.smoothscale(sub, size)
+            full = full.convert_alpha()
+            plain = full.copy()
+            if dark in self.DARK_MULT:
+                v = self.DARK_MULT[dark]
+                plain.fill((v, v, v, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            got = plain, hires                        # (kept with it: the name has its id)
+        if big is not None:
+            big[name] = got                           # the last used, at the end
+            while len(big) > 8:
+                del big[next(iter(big))]
+        pic = got[0].copy() if big is not None else got[0]
         if glow:
             m = pygame.transform.smoothscale(mask.subsurface((x, y, w, h)), size)
             full.blit(m, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
@@ -2701,7 +2838,7 @@ class Display(Smooth):
                 key = behind + (band, id(face), shade)
                 have = kept.get(key)
                 if have is None:
-                    hires = patches.hires(face)
+                    hires = patches.hires(face, room="c%d" % eng.chapter)    # (its clothes there)
                     if hires is None:
                         return None
                     w, h = face.get_size()
@@ -2978,6 +3115,11 @@ class Display(Smooth):
         key = (id(old), px, over)
         if key in kept:
             return kept[key][0]
+        if over:                                       # the square, and the button's red edge
+            img = self._pointer_clean(eng, idx, shift, px).copy()
+            pygame.draw.rect(img, BUTTON_RED, (over[0] * px, over[1] * px, (over[2] + 1) * px, (over[3] + 1) * px), px)
+            kept[key] = (img, old)
+            return img
         if len(kept) > 200:
             kept.clear()
         w, h = old.get_size()
@@ -3021,13 +3163,10 @@ class Display(Smooth):
                 # Its word: the pixels darker than the button's own lines (those are 0x48 and up).
                 # Where a word crosses such a line it is 0x48 there itself, on the light lines
                 # (the last row and column inside, and the row above them).
-                word = [[x1 + 2 < x < x2 - 1 and y1 + 2 < y < y2 - 1 and
-                         (f.pixels[y * f.stride + x] < 0x48 or
-                          f.pixels[y * f.stride + x] == 0x48 and x > x1 + 4 and y > y1 + 4)
-                         for x in range(w)] for y in range(h)]
-                img.blit(tinted(strokes(word, px), ink), (0, 0))
-            if over:
-                pygame.draw.rect(img, BUTTON_RED, (over[0] * px, over[1] * px, (over[2] + 1) * px, (over[3] + 1) * px), px)
+                word = [[f.pixels[y * f.stride + x] < 0x48 or
+                         f.pixels[y * f.stride + x] == 0x48 and x > x1 + 4 and y > y1 + 4
+                         for x in range(x1 + 3, x2 - 1)] for y in range(y1 + 3, y2 - 1)]
+                img.blit(tinted(strokes(word, px), ink), ((x1 + 3) * px, (y1 + 3) * px))
         kept[key] = (img, old)                         # (the frame kept: the key is its id)
         return img
 

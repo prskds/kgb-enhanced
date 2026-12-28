@@ -552,6 +552,48 @@ class OnGround(unittest.TestCase):
 
 
 @unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy/)")
+class GroundShadow(unittest.TestCase):
+    """In Redrawn everyone who touches the floor has a soft shadow there."""
+
+    def view(self, look, ground=True):
+        from kgb.display import Display
+        from kgb.engine import Engine
+        from kgb.remaster import fingerprint, people_parts, sprite_surface
+        eng = Engine(CSP, 1)
+        eng.options.update(graphics=look)
+        eng.goto(45)
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        d = Display(eng.game, animate=False)
+        d.hires_k = 4
+        d.compose(eng, None, None)
+        scene = (45, dict(eng.vm.characters_in(45)))
+        self.assertTrue(scene[1])
+        R = eng.pack.room(45)
+        i, p = next(iter(people_parts(R, *eng.scene_sprites(scene))))
+        tile = sprite_surface(eng.pack, p, eng.pal)
+        d._patches().grounds = {fingerprint(tile): [(tile.get_width() / 2, 60.0, 10.0, 3.0)]} if ground else {}
+        out = d._ground_shadow(eng, scene)
+        return out, p, tile
+
+    def test_a_shadow_lies_where_they_touch_the_floor(self):
+        out, p, tile = self.view("redrawn")
+        pic, box = out
+        self.assertTrue(box.collidepoint((p.x + tile.get_width() / 2) * 4, (p.y + 60) * 4))
+        r, g, b = pic.get_at((box.w // 2, box.h // 2))[:3]
+        self.assertTrue(90 < r < 115 and r <= g <= b)
+        self.assertGreater(min(pic.get_at((0, 0))[:3]), 245)
+
+    def test_none_for_those_not_listed(self):
+        self.assertIsNone(self.view("redrawn", ground=False)[0])
+
+    def test_the_other_looks_have_none(self):
+        self.assertIsNone(self.view("classic", ground=False)[0])
+        from kgb.remaster import Remaster
+        self.assertFalse(getattr(Remaster, "grounds", None))
+
+
+@unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy/)")
 class NextRooms(unittest.TestCase):
     """The rooms next door are loaded while the pointer rests, not on the way there."""
 
@@ -612,6 +654,63 @@ class CleanLetters(unittest.TestCase):
         bar = {(x, y) for x in range(3) for y in range(8)}
         self.draw({(x + 5, y + 5) for x, y in bar} | {(x + 15, y + 9) for x, y in bar}, kept=kept)
         self.assertEqual(len(kept), 1)
+
+
+@unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy/)")
+class TitleLanding(unittest.TestCase):
+    """Redrawn: the title comes together in one movement (kgb/title.py Landing)."""
+
+    def test_it_ends_as_the_finished_title(self):
+        from kgb.display import Display
+        from kgb.remaster import Redrawn
+        from kgb.title import LANDING_MS, Opening, Sharp, lands
+        patches = Redrawn(Remaster())
+        if not lands(patches):
+            self.skipTest("no title parts in redrawn/")
+        o = Opening(CSP, Display(CSP), LANDING_MS)
+        self.assertAlmostEqual(o.music_at - o.landing_at, LANDING_MS)
+        s = Sharp(o, 4, 3, patches)
+        pic = lambda ms: pygame.image.tobytes(s.frame(o.landing_at + ms), "RGB")
+        self.assertEqual(pic(LANDING_MS - 1), pic(LANDING_MS + 1))
+        gold = lambda ms: sum(1 for x in range(360, 1100, 12) for y in range(240, 480, 12)
+                              for r, g, b, _ in [s.frame(o.landing_at + ms).get_at((x, y))]
+                              if r > 150 and g > 110 and b < 140)
+        self.assertLess(gold(150), 10)                # no letters yet
+        self.assertGreater(gold(LANDING_MS - 1), 250)
+        shots = [pic(ms) for ms in range(5, LANDING_MS, 50)]
+        self.assertEqual(len(set(shots)), len(shots))       # it moves all the time
+
+    def test_the_original_keeps_its_pace(self):
+        from kgb.display import Display
+        from kgb.title import SEK_FRAME_TICKS, Opening, lands, ms
+        o = Opening(CSP, Display(CSP))
+        self.assertAlmostEqual(o.music_at - o.landing_at, 9 * ms(SEK_FRAME_TICKS))
+        self.assertFalse(lands(Remaster()))
+        self.assertFalse(lands(None))
+
+
+class ChapterClothes(unittest.TestCase):
+    """A portrait may wear other clothes in one chapter: "<fingerprint>@c<chapter>"."""
+
+    def test_savinkov_wears_his_jacket_on_the_boat(self):
+        from kgb.remaster import Redrawn
+        patches = Redrawn(Remaster())
+        if not CSP or not any(k.endswith("@c3") for k in patches.keys):
+            self.skipTest("no such pictures here")
+        from kgb.display import Display
+        d = Display(CSP)
+        faces = d.portrait("SAVI").talking
+        patches.family(faces)
+        for face in faces[:4]:
+            suit, boat = patches.hires(face), patches.hires(face, room="c3")
+            self.assertIs(patches.hires(face, room="c2"), suit)
+            w, h = suit.get_size()
+            for x, y in ((w // 2, h // 3), (w // 2, h // 2)):                                # his face
+                self.assertTrue(all(abs(p - q) < 9 for p, q in zip(suit.get_at((x, y)), boat.get_at((x, y)))))
+            r, g, b, _ = boat.get_at((90, 500))
+            self.assertTrue(r > b + 20, (r, g, b))    # tan, where the suit is blue
+            r, g, b, _ = suit.get_at((90, 560))
+            self.assertTrue(b >= r, (r, g, b))
 
 
 @unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy/)")

@@ -165,6 +165,30 @@ CHAPKIN, CHAPKIN_AT_PARK = 15, 350  # chapter 2: Chapkin's first line at Ladoga 
 HOTEL_BODY, CANAL = 4, 32          # chapter 2: the body from the hotel, the canal behind it
 HOTEL_BED, SPY_HOLE = 22, 1731      # chapter 2: the bed in your room, the line that ends your day
 BODY_IN_CANAL = "The body slips into the canal with a dull splash and sinks out of sight."
+# Chapter 3, below decks: what these lines leave out (the port's own; see _boat_line).
+HOURS_SLIP_BY = "The boat's motor cheerfully chugs you into a vigilant half-sleep."
+HOURS_PASSED = "You check your watch and realize hours have passed - it is now {}."
+DECKS_DARK = "Through a porthole, you see that night has fallen. The decks are not lit up."
+SAVINKOV, SAVINKOV_AT_BOW = 3, 9    # chapter 3: he, and he as seen on the other deck
+# The rendezvous at sea: who comes from or goes to "nowhere" there (room 0 in the script) did so
+# without a way: Wallace and the crate over the rail from the boat alongside, Obukov and Kapiton
+# down the stairwell with the cases. {(deck, who): the middle of the rail or the stairwell}
+ON_DECK = {(8, 3): (312, 84), (8, 5): (312, 84), (8, 12): (312, 84), (9, 11): (308, 72),
+           (8, 1): (154, 135), (8, 4): (154, 135), (9, 7): (162, 133), (9, 10): (162, 133)}
+BLUE_CASE, BLACK_CASE, RADIO_ROOM, DECKS = 16, 18, 5, (8, 9)
+SECOND_MEETING = 41                 # the event that stops the boat again, four hours later
+LONG_WAIT = "An intelligence officer's life seems to be 90 percent waiting"
+SAVINKOV_FINDS = "Savinkov, looking determined, gives the place a thorough inspection."
+SAVINKOV_BODY = "Savinkov's mouth opens as he sees Obukov's unconscious body."
+SAVINKOV_SEARCHES = "Savinkov finds no trace of Obukov below, and begins to search the boat from end to end."
+SAVINKOV_ALARMED = ("Below, Savinkov comes upon Obukov's unconscious body, and begins to search the boat "
+                    "from end to end.")
+DECKS_SAFE = "It may be safe to move unseen above ground."
+CONTACT, PARK_BENCH, PARK_GATE = 5, 20, 21      # chapter 2: the man Romeo meets, in Ladoga Park
+CONTACT_ARRIVES = "A surly-looking man in a leather jacket walks past you into the park, and sits down on the bench."
+CONTACT_LEAVES = "Romeo's contact enters the subway"
+CONTACT_COMES_OUT = ("Romeo's contact, who was waiting on the bench, comes out of the park with the briefcase, "
+                     "and enters the subway station over the street.")
 CHAPKIN_SEEN = "A figure emerges, resembling Chapkin from his photographs at Department 7."
 GUARD, GUARD_GREETING = 10, 297     # chapter 2: the corridor guard, and Agabekov's line he borrows
 GUARD_EJECTS = "What are you doing in here, comrade? Out!"
@@ -508,6 +532,8 @@ class Engine(Hooks):
         match, the inventory or map open, rewinding)."""
         if self.mode or self.rewind is not None:
             return None
+        if self.chapter == 3:                         # there the script sets the match's flag for
+            return None                               # good at nightfall: the night's light on deck
         scene = self.view_scene()
         if scene[0] != self.room.number or self.scene_dark(scene) != 2:
             return None
@@ -609,8 +635,11 @@ class Engine(Hooks):
         player's room and `other`, the room the character goes to or comes from; failing that,
         the room's one other link that leads somewhere; with several, none (the sprite only
         dissolves)."""
-        if other is None:
+        leaving = other is None
+        if leaving:
             other = self.vm.field(1, who, V.CHR_ROOM)
+        if self.chapter == 3 and not other and (room, who) in ON_DECK and not (leaving and who == 11):
+            return ON_DECK[room, who]
         fallback = None
         for link in range(1, self.state.link_count()):
             a, b = self.state.link_ends(link)
@@ -691,6 +720,9 @@ class Engine(Hooks):
         without, `minutes` pass at once (tests, scripted play)."""
         self.menu = None
         self._action_link = None                      # no door used while waiting
+        if self._wait_with_cases():
+            self._settle()
+            return
         if self.vm.wait():
             if run:
                 self.waiting, self._tick_ms = True, 0.0
@@ -698,6 +730,30 @@ class Engine(Hooks):
             else:
                 self.vm.advance(minutes=minutes)
         self._settle()
+
+    def _wait_with_cases(self):
+        """The port's own (chapter 3): with Savinkov's cases taken from the radio room nothing
+        happens on deck until the boat stops again, hours later, and he misses them. The script
+        lets such hours pass at once ("So, you settle down and wait."), but only for one who
+        hides and has heard him give his orders (section 0, 0x222c); here also with the cases."""
+        vm = self.vm
+        due = sorted(vm.scheduled())
+        if self.chapter != 3 or vm.room not in DECKS or not due or due[0][3] != SECOND_MEETING or \
+                vm.cur_byte(0x3F) or self.name(V.ITEM, BLUE_CASE) != "the blue case" or \
+                all(vm.field(3, i, V.ITEM_ROOM) == RADIO_ROOM for i in (BLUE_CASE, BLACK_CASE)):
+            return False
+        day, hour, minute, _ = due[0]
+        now, then = vm.clock, (day * 24 + hour) * 60 + minute - 1
+        if then - ((now[0] * 24 + now[1]) * 60 + now[2]) < 10:
+            return False
+        line = next((n for n in range(2700, 2860) if self.text.get(n).startswith(LONG_WAIT)), None)
+        if line is None:
+            return False
+        self.say(line, 0, narration=True)
+        vm.data[vm.cur + V.DAY:vm.cur + V.DAY + 4] = bytes((then // 1440, then // 60 % 24, then % 60, 56))
+        self._slept_from = now
+        vm.advance(seconds=10)
+        return True
 
     def tick(self, ms):
         """The clock running during a wait (the original's sub_0260 adds 3 seconds per count
@@ -738,6 +794,8 @@ class Engine(Hooks):
         if self.__dict__.get("_mic_unbreak"):         # see _mic_spared
             self._mic_unbreak = False
             self.vm.data[self.vm.record(3, MICROPHONE)] &= ~0x20
+        self._hours_passed()
+        self._slept_from = None
         for _ in range(50):
             if self._travel:
                 dest = self._travel[-1]
@@ -749,6 +807,7 @@ class Engine(Hooks):
                 break           # a menu is open: the game waits for it before checking events
             if not self.vm.fire_events():
                 break
+        self._contact_arrives()
         self._witnessed()
         self._end_sentence()
         self._observe()
@@ -769,6 +828,20 @@ class Engine(Hooks):
         if not self._next_chapter():
             self.redraw()
         self._log()
+
+    def _contact_arrives(self):
+        """The port's own (chapter 2): the man Romeo meets sits down in Ladoga Park at 14:55
+        (at the entrance he walks past you without a word). Missed, he seems to come only after
+        Romeo has gone, when he leaves: a line tells of him now, see also _contact_leaves."""
+        vm = self.vm
+        if self.chapter != 2:
+            return
+        now = vm.field(1, CONTACT, V.CHR_ROOM)
+        was, self._contact_was = self.__dict__.get("_contact_was"), now
+        if was != 0 or now != PARK_BENCH or vm.room != PARK_GATE or vm.clock[1] != 14 or \
+                self.name(V.CHR, CONTACT) != "the surly man":
+            return
+        self._piece(CONTACT_ARRIVES, False, 0)
 
     def _witnessed(self):
         """The port's own (chapter 1, Kursk Street): a passerby who sees a body in the street
@@ -1082,11 +1155,64 @@ class Engine(Hooks):
         if self._mic_spared(phrase):
             return
         self._chapkin_seen(phrase)
-        own = self.warnings.instead(phrase, self.options["warnings"]) or self._guard_line(phrase)
+        self._hours_passed()
+        phrase = self._savinkov_comes(phrase)
+        own = self.warnings.instead(phrase, self.options["warnings"]) or self._guard_line(phrase) or \
+            self._contact_leaves(phrase) or self._boat_line(phrase)
         self._piece(own or self.text.get(phrase), more, self._who(narration))  # own: kgb/warnings.py
         then = self.warnings.after(phrase) if self.options["warnings"] else None
         if then:
             self._piece(then, False, 0)
+
+    def _savinkov_comes(self, phrase):
+        """The port's own (chapter 3): Savinkov looks for Obukov in the cabin (events 21 and 22,
+        also at night: "I'll just go get Obukov."), and when he is not there, or lies there
+        knocked out, the script has Savinkov find you at once, wherever you are: he talked to
+        you from another room. Now he comes to where you are first, as in event 16 (L2914), and
+        a line says why. Returns the line to show."""
+        vm = self.vm
+        if self.chapter != 3 or vm.field(1, SAVINKOV, V.CHR_ROOM) == vm.room:
+            return phrase
+        line = self.text.get(phrase)
+        finds, body = line.startswith(SAVINKOV_FINDS), line.startswith(SAVINKOV_BODY)
+        if not finds and not body:
+            return phrase
+        self._piece(SAVINKOV_ALARMED if body else SAVINKOV_SEARCHES, False, 0)
+        vm.move(SAVINKOV_AT_BOW, 0)
+        vm.move(SAVINKOV, vm.room)
+        if body:                                      # (that line has him find you beside it)
+            return next((n for n in range(phrase - 200, phrase + 200)
+                         if self.text.get(n).startswith(SAVINKOV_FINDS)), phrase)
+        return phrase
+
+    def _contact_leaves(self, phrase):
+        """The port's own (chapter 2): seen from the entrance of Ladoga Park, Romeo's contact
+        comes out after Romeo; the line says where he has been, and what he carries."""
+        if self.chapter == 2 and self.vm.room == PARK_GATE and self.text.get(phrase).startswith(CONTACT_LEAVES):
+            return CONTACT_COMES_OUT
+        return None
+
+    def _boat_line(self, phrase):
+        """The port's own (chapter 3): the line about the dark decks says what that is good for.
+        And as the hours slip by, the clock before the script moves it on is kept (_hours_passed)."""
+        if self.chapter != 3:
+            return None
+        line = self.text.get(phrase)
+        if line.startswith(HOURS_SLIP_BY):
+            self._slept_from = self.vm.clock
+        return line + " " + DECKS_SAFE if line == DECKS_DARK else None
+
+    def _hours_passed(self):
+        """The port's own (chapter 3): after "The hours slip by" a line tells the hour it is, once
+        the script has moved the clock on (14:40 to 19:00 in the engine room)."""
+        since, now = self.__dict__.get("_slept_from"), self.vm.clock
+        if since and now[:2] != since[:2]:
+            self._slept_from = None
+            hour, minute = now[1], now[2]
+            if minute == 59:                          # (a few seconds before the hour)
+                hour, minute = (hour + 1) % 24, 0
+            self._piece(HOURS_PASSED.format("%d%s%s" % (hour % 12 or 12, ":%02d" % minute if minute else "",
+                                                        "am" if hour < 12 else "pm")), False, 0)
 
     def _mic_spared(self, phrase):
         """The port's own (chapter 2): the Department 7 guard, handing back what you left with
@@ -3026,15 +3152,16 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
     of all of it. False if the window was closed."""
     import pygame
     from .display import letter_px
-    from .title import Opening, Sharp, TITLE_TUNE, SKIP_FADE_MS, _dim
+    from .title import Opening, Sharp, TITLE_TUNE, SKIP_FADE_MS, LANDING_MS, lands, _dim
+    k = getattr(display, "hires_k", 0)
+    patches = display._patches() if k >= 2 and enhanced(eng.options) and display._remaster_on(eng) else None
     try:
-        opening = Opening(eng.game, display)
+        opening = Opening(eng.game, display, LANDING_MS if lands(patches) else None)
     except Exception:
         return True                                   # a file it cannot read: straight to the game
     picture, making = opening.frame, iter(())
-    k = getattr(display, "hires_k", 0)
     if k >= 2 and enhanced(eng.options):
-        sharp = Sharp(opening, k, letter_px(k), display._patches() if display._remaster_on(eng) else None)
+        sharp = Sharp(opening, k, letter_px(k), patches)
         picture, making = sharp.frame, sharp.prepare()
         while next(making, False):                    # the logos now, the title while one shows
             pass
@@ -3076,6 +3203,9 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
         img = picture(t)
         if img is None:
             return True
+        took = pygame.time.get_ticks() - now
+        if took > 60:                                 # it had to be made first: nothing is skipped
+            t0 += took
         if opening.part(t)[0] == "logo":              # a still picture: time to make another
             next(making, None)
         if eng.jukebox:

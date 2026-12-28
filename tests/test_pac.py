@@ -894,6 +894,71 @@ class Conversations(unittest.TestCase):
         eng._travel = [room]
         eng._settle()
 
+    def test_the_sign_lies_behind_who_comes(self):
+        """The hiding sign lies behind someone who walks past it, and in front of someone who
+        stands behind the thing you hide in (chapter 3, on deck: the tub, link 19)."""
+        from kgb.display import Display
+        from kgb.engine import HIDING_FRAME, HIDING_LINK
+        import pygame
+        pygame.init()
+        eng = self.engine(3)
+        self._arrive(eng, 8)
+        eng.messages.clear()
+        d = Display(eng.game, animate=False)
+        sign = d.sprite(eng, eng.cursors, HIDING_FRAME)
+        shown = [(i, j) for i in range(sign.get_width()) for j in range(sign.get_height())
+                 if sign.get_at((i, j)).a]
+
+        def left(link, who):
+            """How much of the sign is seen, and what of the person is not."""
+            eng.vm.data[eng.vm.cur + HIDING_LINK] = link
+            eng.vm.characters_in = lambda r: dict(who) if r == eng.room.number else {}
+            x, y = eng.hiding_spot(*sign.get_size())
+            frame = d.compose(eng, None, None)
+            eng.vm.data[eng.vm.cur + HIDING_LINK] = 0
+            bare = d.compose(eng, None, None)
+            eng.vm.characters_in = lambda r: {}
+            empty = d.compose(eng, None, None)
+            seen = [(i, j) for i, j in shown if frame.get_at((x + i, y + j)) == sign.get_at((i, j))]
+            person = [(i, j) for i, j in shown if bare.get_at((x + i, y + j)) != empty.get_at((x + i, y + j))]
+            hidden = [p for p in person if frame.get_at((x + p[0], y + p[1])) != bare.get_at((x + p[0], y + p[1]))]
+            return len(seen), len(person), len(hidden)
+
+        links = {z.link for z in eng.pack.room(8).zones if getattr(z, "link", 0)}
+        passed = 0
+        for link in sorted(links):
+            eng.vm.data[eng.vm.cur + HIDING_LINK] = link
+            if not eng.hiding() or not eng.hiding_spot(*sign.get_size()):
+                continue
+            for who in ({1: 310}, {2: 653}, {4: 659}):
+                seen, person, hidden = left(link, who)
+                self.assertEqual(hidden, 0, (link, who))
+                self.assertGreaterEqual(seen + person, len(shown), (link, who))
+                passed += person > 0
+        self.assertGreater(passed, 2)
+
+    def test_the_boat_tells_the_hour_and_the_dark(self):
+        """Chapter 3, below decks: after "The hours slip by" a line says what time it is now (the
+        script goes from 14:40 to 19:00), and the line about the dark decks says what it is good
+        for; in every copy."""
+        from kgb.engine import Engine
+        for game in (CSP, DSK, GAME):
+            eng = Engine(game, 3, 1)
+            self._arrive(eng, 6)
+            said = []
+            for _ in range(110):
+                eng.messages.clear()
+                eng.pass_time(5)
+                said += [(str(m), eng.vm.clock[1]) for m in eng.messages]
+                eng.tail_effects.clear()
+                eng.menu = None
+            lines = [s for s, _ in said]
+            at = next(i for i, s in enumerate(lines) if "The hours slip by" in s)
+            self.assertEqual(said[at + 1], ("You check your watch and realize hours have passed - it is now 7pm.", 19))
+            self.assertEqual(sum("check your watch" in s for s in lines), 1)
+            self.assertTrue(any(s.endswith("The decks are not lit up. It may be safe to move unseen above ground.")
+                                for s in lines))
+
     def test_hiding_shows_a_sign(self):
         """Chapter 3, on deck: hiding behind the fish boxes (link 33) sets cur[0x40] (@0x464b);
         the port shows SPRITES frame 21 over the place (centred on its zone) while it lasts,
@@ -3102,6 +3167,130 @@ class EditionBeta(unittest.TestCase):
     def test_chapter1_starts_in_room_44(self):
         from kgb.engine import Engine
         self.assertEqual(Engine(GAME, 1).room.number, 44)
+
+
+class ParkMeeting(unittest.TestCase):
+    """Chapter 2, seen from the entrance of Ladoga Park: Romeo's contact comes first."""
+
+    def test_the_contact_is_told_of_as_he_comes_and_as_he_leaves(self):
+        from kgb import vm as V
+        from kgb.engine import CONTACT, CONTACT_ARRIVES, CONTACT_COMES_OUT, Engine, PARK_BENCH, PARK_GATE
+        for game in (GAME, DSK, CSP):
+            if not game:
+                continue
+            for room in (PARK_GATE, PARK_BENCH):
+                eng = Engine(game, 2, 1)
+                eng.options["hints"] = False
+                Conversations._arrive(self, eng, room)
+                said = []
+
+                def quiet():
+                    while eng.messages:
+                        said.append(str(eng.messages[0]))
+                        eng._dismiss()
+
+                for _ in range(200):
+                    quiet()
+                    if eng.vm.clock[:3] >= (1, 15, 12) or CONTACT_COMES_OUT in said:
+                        break
+                    choices = eng.choice_list()[1]
+                    if choices and eng.vm.clock[:2] < (1, 14):       # the telephone: let it ring
+                        eng.choose(choices[-1][0], choices[-1][2])
+                        eng.enter(room)
+                    else:
+                        eng.vm.advance(minutes=1)
+                        eng._settle()
+                came = said.count(CONTACT_ARRIVES)
+                self.assertEqual(came, 1 if room == PARK_GATE else 0, (room, said[-4:]))
+                if room == PARK_GATE:
+                    romeo = [i for i, x in enumerate(said) if x.startswith("Romeo strolls into the park")]
+                    self.assertTrue(romeo and said.index(CONTACT_ARRIVES) < romeo[0])
+                    self.assertIn(CONTACT_COMES_OUT, said)
+
+
+class NightOnDeck(unittest.TestCase):
+    """Chapter 3's second night, in every copy at hand."""
+
+    def scenes(self, room):
+        """(engine) per copy: at night in `room`, the crew on both decks, no event waiting."""
+        from kgb import vm as V
+        from kgb.engine import Engine
+        for game in (GAME, DSK, CSP):
+            if not game:
+                continue
+            eng = Engine(game, 3, 1)
+            eng.options["hints"] = False
+            Conversations._arrive(self, eng, room)
+            vm = eng.vm
+            for *_, event in vm.scheduled():
+                vm.schedule(0, 0, 0, event)
+            vm.data[vm.cur + V.DAY:vm.cur + V.DAY + 4] = bytes((5, 0, 30, 0))
+            for who in (1, 2, 3, 4):
+                vm.move(who, 8)
+            for who in (7, 8, 9, 10):
+                vm.move(who, 9)
+            self.quiet(eng)
+            yield eng, vm
+
+    def quiet(self, eng):
+        eng._observe()
+        eng.messages.clear()
+        eng.tail_effects.clear()
+        eng._effects.clear()
+
+    def fire(self, vm, event):
+        day, hour, minute = vm.clock[:3]
+        vm.schedule(day, hour, minute, event)
+        vm.fire_events()
+
+    def test_no_match_burns_on_the_night_decks(self):
+        for eng, vm in self.scenes(8):
+            vm.data[vm.cur + 0x48] = 1                # the script's own flag, set at nightfall
+            self.assertIsNone(eng.match_light())
+
+    def test_wallace_comes_over_the_rail_and_the_cases_go_down_the_stairs(self):
+        from kgb.engine import ON_DECK
+        for room, event, wallace, men in ((8, 36, 5, (1, 4)), (9, 37, 11, (7, 10))):
+            for eng, vm in self.scenes(room):
+                vm.data[vm.cur + 0x40] = 33 if room == 8 else 40       # hidden, as one is there
+                self.fire(vm, event)
+                moves = [(x.kind, x.who, x.door) for m in eng.messages for x in m.effects]
+                self.assertIn(("in", wallace, ON_DECK[room, wallace]), moves)
+                for who in men:
+                    self.assertIn(("out", who, ON_DECK[room, who]), moves)
+                    self.assertIn(("in", who, ON_DECK[room, who]), moves)
+
+    def test_savinkov_is_there_when_he_finds_you(self):
+        from kgb import vm as V
+        for room in (6, 8):
+            for eng, vm in self.scenes(room):
+                vm.data[vm.record(1, 1) + V.CHR_ROOM] = 5              # Obukov, put in the radio room
+                self.quiet(eng)
+                self.fire(vm, 21)
+                found = [m for m in eng.messages if str(m).startswith("Savinkov, looking determined")]
+                self.assertTrue(found)
+                here, people = found[0].scene[:2]
+                self.assertEqual(here, room)
+                self.assertTrue({3, 9} & set(people))
+
+    def test_waiting_with_the_cases_lets_the_hours_pass(self):
+        from kgb import vm as V
+        from kgb.engine import LONG_WAIT
+        for taken in (True, False):
+            for eng, vm in self.scenes(8):
+                for who in (1, 3, 4):
+                    vm.move(who, 5)
+                vm.schedule(5, 4, 0, 41)
+                for case in (vm.record(3, 16), vm.record(3, 18)):      # where the boarding leaves them
+                    vm.data[case + V.ITEM_OWNER], vm.data[case + V.ITEM_ROOM] = 0, 5
+                if taken:
+                    vm.data[case + V.ITEM_OWNER], vm.data[case + V.ITEM_ROOM] = V.CARRIED, 0
+                self.quiet(eng)
+                eng.pass_time(5)
+                said = [str(m) for m in eng.messages]
+                self.assertEqual(any(x.startswith(LONG_WAIT) for x in said), taken)
+                self.assertEqual(vm.clock[1], 4 if taken else 0)
+                self.assertEqual(any("it is now 4am" in x for x in said), taken)
 
 
 if __name__ == "__main__":

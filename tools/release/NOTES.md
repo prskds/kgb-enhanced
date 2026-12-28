@@ -1,5 +1,14 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.5:
+- **Redrawn, portraits:** all of the close-up portraits are worked over or painted again, so that they look like one set, and closer to the characters of the original game.
+- **Redrawn, people:** everyone standing or walking in a room has a soft shadow on the floor.
+- **Redrawn, chapter 3:** the boat's decks are worn and dirty, the mechanic's hands and Obukov's arm are mended, and Savinkov's portrait on the boat wears the clothes he has there.
+- **The start of the game:** the star and the letters KGB glide in smoothly, and the title is centred.
+- **Chapter 3, story:** Savinkov now reaches you before he speaks to you, the people who come aboard fade in instead of popping up, waiting below with the suitcases no longer goes on for ever, and after a long wait the text says that hours have passed. The dark decks no longer show the light of a match.
+- **Chapter 2, Ladoga Park:** the text says when Romeo's contact arrives and leaves, and neither of them stares at you any more.
+- Right-clicking and hiding respond without a pause, and the hide sign stays behind people who walk past it.
+
 New in 0.2.4:
 - **Redrawn, all of it new:** every picture in the four chapters is drawn again in one style: rooms, people, portraits, objects, the panel, the maps, the opening and the credits. Each person looks the same wherever you meet them, and like their portrait.
 - **Redrawn, text:** the game's own letters as clean strokes, sharp at any size.

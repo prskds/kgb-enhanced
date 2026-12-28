@@ -106,7 +106,7 @@ class Smooth:
         if self._rm_active:
             self._under_scene(eng, scene)
         if sign:
-            self.hiding_sign(frame, eng)
+            self.hiding_sign(frame, eng, scene)
         big = pygame.transform.scale(frame, (SCREEN_W * k, SCREEN_H * k))
         if pygame.display.get_surface():
             big = big.convert()
@@ -117,8 +117,9 @@ class Smooth:
     REST_MS = 500                 # the pointer has rested this long: time for make_ready
 
     def make_ready(self, eng, mouse, now):
-        """While nothing plays and the pointer rests: the redrawn pictures of the rooms next to this
-        one are loaded, one room at a time. Loading them on the way there held up the pointer."""
+        """While nothing plays and the pointer rests: the action square is drawn, and the redrawn
+        pictures of the rooms next to this one are loaded, one room at a time. Doing it when they
+        are needed held up the pointer."""
         room = eng.room.number if eng.room else None
         kept = self.__dict__.setdefault("_ready_rooms", [None, None, 0, []])
         if kept[0] != (room, eng.chapter, mouse) or eng.messages or eng.menu or eng.mode or \
@@ -128,6 +129,12 @@ class Smooth:
             kept[0], kept[2] = (room, eng.chapter, mouse), now
             return
         if now - kept[2] < self.REST_MS or self.hires_k < 2 or not self._rm_active or not room:
+            return
+        px = round(self.hires_k * eng.menu_ratio)     # (_pointer_px while the square is open)
+        if self.__dict__.get("_square_ready") != (id(eng.cursors), px):
+            self._square_ready = id(eng.cursors), px
+            self._pointer_clean(eng, eng.square_frame(), 0, px)
+            kept[2] = now
             return
         if kept[3] is None:
             ways = [eng.state.through(z.link, room) for z in eng.room.zones if z.link is not None]
@@ -164,8 +171,19 @@ class Smooth:
                 first, second = e.scene, e.to
             people = e.kind in ("in", "out", "swap")
             a, fa = self._big_scene(eng, first, people)
-            b, fb = self._big_scene(eng, second, people)
+            shadow = None
+            if e.kind in ("in", "out") and self._rm_active and self.__dict__.get("_look_new"):
+                shadow = self._ground_shadow(eng, second, only=e.who)
+            self._floating = e.who if shadow else None    # their shadow moves by itself, below them
+            try:
+                b, fb = self._big_scene(eng, second, people)
+            finally:
+                self._floating = None
             s = e.cache["soft"] = {"k": k, "a": a, "b": b, "fa": fa, "fb": fb, "fresh": True}
+            if shadow:
+                pic, r = shadow
+                r = pygame.Rect(r.x * k // 4, r.y * k // 4, max(2, r.w * k // 4), max(2, r.h * k // 4))
+                s["shadow"] = pygame.transform.smoothscale(pic, r.size), r
             if e.kind in ("in", "out"):
                 self._cut_figure(s, a, b, k, eng.options.get("graphics") == "redrawn")
                 s["door"] = DOOR_MS if e.door and s["cut"] else 0
@@ -303,6 +321,12 @@ class Smooth:
                 ring = s["around"] if "around" in s else self._around(s, k)
                 ring.set_alpha(round(255 * there))
                 view.blit(ring, box)
+            if s.get("shadow"):                       # under them, as strong as they are there
+                pic, r = s["shadow"]
+                pic = pic.copy()
+                v = round(255 * (1 - there))
+                pic.fill((v, v, v), special_flags=pygame.BLEND_RGB_ADD)
+                view.blit(pic, (r.x + shift, r.y), special_flags=pygame.BLEND_RGB_MULT)
             piece = s["cut"] if shift else s["ring"]
             piece.set_alpha(round(255 * there))
             view.blit(piece, (box.x + shift, box.y))

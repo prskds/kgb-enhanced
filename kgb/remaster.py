@@ -151,8 +151,8 @@ class Remaster:
                 src = surf.convert_alpha() if alpha is not None else surf.convert()
                 big = pygame.transform.scale(src, (surf.get_width() * SCALE, surf.get_height() * SCALE))
                 if key in self.bases:                 # relative to frame 00's redraw
-                    first, k0 = self._first.get(key, (None, None))
-                    h0 = self.hires(first, k0) if k0 == self.bases[key] else None
+                    first, k0 = self._first.get(key.partition("@")[0], (None, None))
+                    h0 = self.hires(first, self.bases[key]) if k0 == self.bases[key].partition("@")[0] else None
                     if h0 is None or first.get_size() != surf.get_size():
                         raise OSError("no frame 00")
                     big = moved(h0, pygame.transform.scale(first.convert_alpha(), big.get_size()),
@@ -172,13 +172,24 @@ class Remaster:
 class Redrawn(Remaster):
     """The Redrawn look: pictures drawn anew, as patches of the same kind in redrawn/. A character
     drawn for one room has "<fingerprint>@<room>" ("@<chapter>.<room>" where two chapters use the
-    same figure and room number for different places); whatever is not drawn anew yet comes from
+    same figure and room number for different places), a portrait with other clothes in one chapter
+    "<fingerprint>@c<chapter>" (Savinkov on the boat); whatever is not drawn anew yet comes from
     `base`, the sharper pictures of remaster/."""
 
     def __init__(self, base, folder=REDRAWN_DIR):
         super().__init__(folder)
         self.base = base
         self.fronts = {}                              # what stands in front of a figure (front)
+        self.grounds = {}                             # where a figure touches the floor (ground)
+        try:
+            with open(os.path.join(folder, "ground.txt"), encoding="ascii") as f:
+                for line in f:
+                    k = line.split()
+                    n = [float(v) for v in k[1:]]
+                    if n and len(n) % 4 == 0:
+                        self.grounds[k[0]] = [tuple(n[i:i + 4]) for i in range(0, len(n), 4)]
+        except (OSError, ValueError):
+            pass
 
     def __bool__(self):
         return bool(self.keys) or bool(self.base)
@@ -199,6 +210,11 @@ class Redrawn(Remaster):
             if out is not None:
                 return out
         return self.base.hires(surf, key)
+
+    def ground(self, surf):
+        """Where a figure touches the floor, for its shadow there (ground.txt: "<fingerprint>
+        x y rx ry ...", ovals in the figure's own pixels). Empty for one behind a table, in bed."""
+        return self.grounds.get(fingerprint(surf), ()) if self.grounds else ()
 
     def front(self, surf, room=None, chapter=None):
         """For a figure that stands behind things of its room: white, its alpha what shows of the
