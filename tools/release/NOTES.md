@@ -1,5 +1,11 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.7:
+- **Redrawn, rooms:** 27 rooms that looked too clean are worn and used: water stains, scuffs, chipped paint. Most of all the hospital of chapter 4, Kursk Street and the boat's cabins.
+- **Redrawn, people:** Savinkov has the same face and fair hair everywhere, and a better portrait in his red shirt. Golitsin's guard looks like his portrait.
+- **Chapter 3:** waiting once the cargo is on board tells you what you could do, and the hours pass at once when you are hidden on deck.
+- **Chapter 4:** the opening recalls where to go first, and Agabekov always drives off before you leave Department 7. In the green room, the voice always comes back: after two of the answers the original game left you locked in for good. A game saved in that silence goes on too: load it and wait.
+
 New in 0.2.6:
 - **Redrawn, people:** everyone in the game is as sharp as the room around them. Before, faces and clothes looked a little blurred, most of all in the bar and the corridors of Kursk Street.
 - **Redrawn, portraits:** Golitsin's guard and Uncle Vanya are painted again.

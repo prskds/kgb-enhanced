@@ -722,6 +722,10 @@ class Machine:
         if b & 0x3F != 0x3F:
             self.data[p] = ((b + 1) | 0x80) & 0xFF
 
+    def said(self, n):
+        """Has phrase n ever been said? (The count: bit 7 is taken back in the next room.)"""
+        return bool(self.data[self.h[13] + n] & 0x3F)
+
     def _talk_slot(self, k):
         return self._entry(250) + 6 * (k + 1)
 

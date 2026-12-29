@@ -151,6 +151,8 @@ class ConspiracyPacks(RealPacks):
         from kgb.engine import Engine
         eng = Engine(CSP, 4)
         self.assertEqual(eng.clock_text(), "day 5 08:00")
+        self.assertTrue(eng.click(5, 5))                   # the opening text (the port's own) is read
+        self.assertFalse(eng.messages)
         street = next(z for z in eng.room.zones if eng.leaves(z))
         self.assertTrue(eng.click(street.x1 + 1, street.y1 + 1))
         header, items = eng.choice_list()
@@ -3291,6 +3293,95 @@ class NightOnDeck(unittest.TestCase):
                 self.assertEqual(any(x.startswith(LONG_WAIT) for x in said), taken)
                 self.assertEqual(vm.clock[1], 4 if taken else 0)
                 self.assertEqual(any("it is now 4am" in x for x in said), taken)
+
+    def test_waiting_after_the_cargo_says_what_there_is_to_do(self):
+        from kgb import vm as V
+        from kgb.engine import CABIN_TALK, HIDE_FIRST, LISTEN_BELOW, LONG_WAIT
+        for heard, hidden in ((False, False), (False, True), (True, False), (True, True)):
+            for eng, vm in self.scenes(8):
+                for who in (1, 3, 4):
+                    vm.move(who, 5)
+                vm.schedule(5, 4, 0, 41)
+                for case in (vm.record(3, 16), vm.record(3, 18)):
+                    vm.data[case + V.ITEM_OWNER], vm.data[case + V.ITEM_ROOM] = 0, 5
+                vm.data[vm.h[13] + CABIN_TALK] = 1 if heard else 0            # said, but in another room
+                vm.data[vm.cur + 0x40] = 33 if hidden else 0
+                for line in ([] if heard else [LISTEN_BELOW]) + ([] if hidden else [HIDE_FIRST]):
+                    self.quiet(eng)
+                    eng.pass_time(5)
+                    self.assertEqual([str(m) for m in eng.messages], [line])
+                    self.assertEqual(tuple(vm.clock[:3]), (5, 0, 30))
+                self.quiet(eng)
+                eng.pass_time(5)
+                said = [str(m) for m in eng.messages]
+                self.assertEqual(any(x.startswith(LONG_WAIT) for x in said), hidden)
+                self.assertEqual(vm.clock[1], 4 if hidden else 0)
+
+class FourthCollaborator(unittest.TestCase):
+    """Chapter 4: the opening says where to look, and nobody misses Agabekov outside Department 7."""
+
+    def games(self):
+        from kgb.engine import Engine
+        for edition in (CONSPIRACY, DISK, BETA):
+            game = find_game(edition)
+            if game and 4 in game.chapter_numbers():
+                yield Engine(game, 4)
+
+    def street_door(self, eng, room, to):
+        return next(z.link for z in eng.room.zones if z.link is not None and
+                    eng.state.through(z.link, room) == to)
+
+    def test_the_opening_recalls_the_fourth_collaborator(self):
+        from kgb.engine import QUAY_PLAN
+        for eng in self.games():
+            self.assertEqual([str(m) for m in eng.messages], [QUAY_PLAN])
+            self.assertEqual(eng.messages[0].effects[0].kind, "intro")
+
+    def test_leaving_department_7_early_agabekov_drives_off_first(self):
+        from kgb.engine import GARAGE_WATCHED, LEAVE
+        for inside in (False, True):
+            for hour, minute in ((8, 20), (8, 59), (9, 14)):
+                for eng in self.games():
+                    vm = eng.vm
+                    eng.messages.clear()
+                    eng.enter(31 if inside else 30)
+                    vm.data[vm.cur + 53:vm.cur + 57] = bytes((5, hour, minute, 0))
+                    eng.messages.clear()
+                    eng.go_through(self.street_door(eng, 31, 30) if inside else self.street_door(eng, 30, LEAVE))
+                    said = [str(m) for m in eng.messages]
+                    self.assertTrue(any("Agabekov at the wheel" in x for x in said), said)
+                    self.assertEqual(GARAGE_WATCHED in said, minute != 14)
+                    self.assertEqual((vm.room, tuple(vm.clock[:3])), (30, (5, 9, 15)))
+                    eng.messages.clear()
+                    eng.go_through(self.street_door(eng, 30, LEAVE))     # now the cab is offered
+                    self.assertIn("You hail a cab.", [t for _, t, _ in eng.choice_list()[1]])
+
+    def test_the_voice_in_the_green_room_always_returns(self):
+        from kgb import vm as V
+        for reply in ("Call Litvinov!", "Department P, KGB."):
+            for eng in self.games():
+                vm = eng.vm
+                eng.enter(19)
+                vm.data[vm.cur + 53:vm.cur + 57] = bytes((5, 8, 20, 0))
+                self.assertEqual(vm.field(1, 5, V.CHR_ROOM), 29)
+                eng.go_through(self.street_door(eng, 19, 7))
+                eng.pass_time(1)
+                pick = lambda part: next((p, kids) for p, t, kids in eng.choice_list()[1] if part in t)
+                for part in ("Who the hell are you?", "If anyone's psychotic"):
+                    eng.choose(*pick(part))
+                eng.pass_time(2)
+                for _ in range(2):                                  # and again after the second time
+                    eng.messages.clear()
+                    eng.choose(*pick(reply))
+                    self.assertIn(10, [e[3] for e in vm.scheduled()])
+                    eng.messages.clear()
+                    eng.pass_time(2)
+                    self.assertTrue(any("Are you ready now?" in str(m) for m in eng.messages))
+                vm.reset_choices()                                  # a game saved in that silence
+                vm.schedule(0, 10)
+                eng.messages.clear()
+                eng.pass_time(2)
+                self.assertTrue(any("Are you ready now?" in str(m) for m in eng.messages))
 
 
 if __name__ == "__main__":

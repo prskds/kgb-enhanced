@@ -178,12 +178,29 @@ ON_DECK = {(8, 3): (312, 84), (8, 5): (312, 84), (8, 12): (312, 84), (9, 11): (3
 BLUE_CASE, BLACK_CASE, RADIO_ROOM, DECKS = 16, 18, 5, (8, 9)
 SECOND_MEETING = 41                 # the event that stops the boat again, four hours later
 LONG_WAIT = "An intelligence officer's life seems to be 90 percent waiting"
+CABIN_TALK = 2621                   # "Savinkov's speaking..." (heard at the cabin door)
+LISTEN_BELOW = ("Savinkov and the others have gone below, and up here nothing will happen for hours. What they "
+                "are saying behind the cabin door may be worth a listen.")
+LISTEN_HERE = "Savinkov and the others are behind the cabin door. What they are saying may be worth a listen."
+HIDE_FIRST = ("It will be hours before the boat stops again, and you are standing in plain sight. Better find "
+              "a place to hide on deck before you settle down to wait.")
 SAVINKOV_FINDS = "Savinkov, looking determined, gives the place a thorough inspection."
 SAVINKOV_BODY = "Savinkov's mouth opens as he sees Obukov's unconscious body."
 SAVINKOV_SEARCHES = "Savinkov finds no trace of Obukov below, and begins to search the boat from end to end."
 SAVINKOV_ALARMED = ("Below, Savinkov comes upon Obukov's unconscious body, and begins to search the boat "
                     "from end to end.")
 DECKS_SAFE = "It may be safe to move unseen above ground."
+# Chapter 4: at 9:15 Agabekov drives out of the Department 7 garage, seen only from the street
+# outside; nothing in the original sends you there (the port's own, asked for by a player).
+DEPARTMENT_7, DEPARTMENT_7_HALL, AGABEKOV_DRIVES = 30, 31, 4
+QUAY_PLAN = ("Tired from your journey, you stand on the dock and plan your next steps, and recall hearing "
+             "Savinkov mention a fourth collaborator picking up the package around 9 AM.")
+GARAGE_WATCHED = ("You linger in the street outside Department 7, keeping an eye on the garage. It is a quarter "
+                  "past nine when something stirs.")
+# Chapter 4: Tsibulenko (in his laboratory) questions the man locked in the green room through a grating.
+# The numbers of the script's events that bring his voice back.
+TSIBULENKO, LABORATORY, GREEN_ROOM, GREEN_ROOM_DOOR = 5, 29, 7, 87
+DOOR_SLAMS, VOICE_AGAIN, VOICE_EVENTS = 759, 10, (9, 10, 11)
 CONTACT, PARK_BENCH, PARK_GATE = 5, 20, 21      # chapter 2: the man Romeo meets, in Ladoga Park
 CONTACT_ARRIVES = "A surly-looking man in a leather jacket walks past you into the park, and sits down on the bench."
 CONTACT_LEAVES = "Romeo's contact enters the subway"
@@ -443,6 +460,8 @@ class Engine(Hooks):
             self.vm.enter_room(room)                  # --room: just put the player there
         self.goto(self.vm.room)
         self._settle()
+        if chapter == 4 and not room and not self.messages:
+            self._piece(QUAY_PLAN, False, 0)
         intro = Effect("intro", None, to=self.live_scene(),
                        picture=CHAPTER_PICTURES[(chapter - 1) % 4],
                        text=self.game.chapter_sentence(chapter, self.lang))
@@ -720,9 +739,10 @@ class Engine(Hooks):
         without, `minutes` pass at once (tests, scripted play)."""
         self.menu = None
         self._action_link = None                      # no door used while waiting
-        if self._wait_with_cases():
+        if self._wait_with_cases() or self._wait_advice():
             self._settle()
             return
+        self._voice_returns()
         if self.vm.wait():
             if run:
                 self.waiting, self._tick_ms = True, 0.0
@@ -737,15 +757,76 @@ class Engine(Hooks):
         lets such hours pass at once ("So, you settle down and wait."), but only for one who
         hides and has heard him give his orders (section 0, 0x222c); here also with the cases."""
         vm = self.vm
-        due = sorted(vm.scheduled())
-        if self.chapter != 3 or vm.room not in DECKS or not due or due[0][3] != SECOND_MEETING or \
-                vm.cur_byte(0x3F) or self.name(V.ITEM, BLUE_CASE) != "the blue case" or \
+        if vm.room not in DECKS or not self._before_second_meeting() or \
+                self.name(V.ITEM, BLUE_CASE) != "the blue case" or \
                 all(vm.field(3, i, V.ITEM_ROOM) == RADIO_ROOM for i in (BLUE_CASE, BLACK_CASE)):
+            return False
+        return self._hours_to_second_meeting()
+
+    def _agabekov_drives(self):
+        """The port's own (chapter 4): outside Department 7 before 9:15, whoever wants to leave the
+        street, or comes out of the building, sees Agabekov drive off first: the time until then
+        passes at once, the script's own event does the rest (and offers the cab)."""
+        vm = self.vm
+        due = [e for e in vm.scheduled() if e[3] == AGABEKOV_DRIVES]
+        if self.chapter != 4 or vm.room != DEPARTMENT_7 or not due or vm.cur_byte(0x3F):
             return False
         day, hour, minute, _ = due[0]
         now, then = vm.clock, (day * 24 + hour) * 60 + minute - 1
-        if then - ((now[0] * 24 + now[1]) * 60 + now[2]) < 10:
+        gap = then + 1 - (now[0] * 24 + now[1]) * 60 - now[2]
+        if gap <= 0:
             return False
+        if gap > 2:
+            self._piece(GARAGE_WATCHED, False, 0)
+        vm.data[vm.cur + V.DAY:vm.cur + V.DAY + 4] = bytes((then // 1440, then // 60 % 24, then % 60, 56))
+        vm.advance(seconds=10)
+        self._settle()
+        return True
+
+    def _voice_returns(self):
+        """The port's own (chapter 4): asked "Are you ready now?", two of the replies ("Call Litvinov!",
+        "I am captain Maksim Rukov") get "wait" for an answer like the others, but the original's
+        conversation forgets to start the timer for them: nobody ever spoke again behind the locked
+        doors. The voice comes back after two minutes, as after the other replies."""
+        vm = self.vm
+        if self.chapter == 4 and vm.room == GREEN_ROOM and vm.said(DOOR_SLAMS) and \
+                vm.field(1, TSIBULENKO, V.CHR_ROOM) == LABORATORY and vm.field(4, GREEN_ROOM_DOOR, 0) & 0x04 and \
+                not vm.choices() and not any(e[3] in VOICE_EVENTS for e in vm.scheduled()):
+            vm.schedule(0x80, 0x80, 0x80 | 2, VOICE_AGAIN)
+
+    def _before_second_meeting(self):
+        """Chapter 3, the cargo is on board and nothing else is due before the boat stops again."""
+        due = sorted(self.vm.scheduled())
+        if self.chapter != 3 or not due or due[0][3] != SECOND_MEETING or self.vm.cur_byte(0x3F):
+            return False
+        now = self.vm.clock
+        return (due[0][0] * 24 + due[0][1]) * 60 + due[0][2] - (now[0] * 24 + now[1]) * 60 - now[2] > 10
+
+    def _wait_advice(self):
+        """The port's own (chapter 3): once the cargo is on board, the original lets the clock run
+        for hours without a word, unless you have listened at the cabin door and hidden. The first
+        wait now says what there is to do; no time passes. Whoever waits again all the same: the
+        hours pass at once for one who hides, as the script does it."""
+        vm = self.vm
+        if vm.room not in DECKS + (RADIO_ROOM,) or not self._before_second_meeting():
+            return False
+        now = vm.clock
+        minutes = (now[0] * 24 + now[1]) * 60 + now[2]
+        given = self.__dict__.setdefault("_advice", {})
+        hidden = vm.cur_byte(0x40)
+        for wanted, line in ((not vm.said(CABIN_TALK), LISTEN_HERE if vm.room == RADIO_ROOM else LISTEN_BELOW),
+                             (not hidden, HIDE_FIRST)):
+            if wanted and not 0 <= minutes - given.get(line, minutes + 1) < 240:
+                given[line] = minutes                 # (an earlier game loaded: said again)
+                self._piece(line, False, 0)
+                return True
+        return bool(hidden and vm.room in DECKS and self._hours_to_second_meeting())
+
+    def _hours_to_second_meeting(self):
+        """The script's own line for a long wait, and the clock just before the boat stops again."""
+        vm = self.vm
+        day, hour, minute, _ = sorted(vm.scheduled())[0]
+        now, then = vm.clock, (day * 24 + hour) * 60 + minute - 1
         line = next((n for n in range(2700, 2860) if self.text.get(n).startswith(LONG_WAIT)), None)
         if line is None:
             return False
@@ -1811,6 +1892,9 @@ class Engine(Hooks):
             self._message(stop)
             self._log()
             return
+        before = self.vm.room
+        if self.state.through(link, before) == LEAVE and self._agabekov_drives():
+            return
         said = len(self.messages)
         self.vm.use_door(link)
         if not self._travel and len(self.messages) == said and not self._sentence \
@@ -1819,6 +1903,8 @@ class Engine(Hooks):
             if dest and dest != LEAVE and 1 <= dest <= self.pack.room_count:
                 self._travel.append(dest)
         self._settle()
+        if before == DEPARTMENT_7_HALL:
+            self._agabekov_drives()
 
     def use_door(self, z):
         self.go_through(z.link)
@@ -2410,6 +2496,7 @@ class Engine(Hooks):
         self.choice_scroll = 0
         room, here, asked = self.vm.room, self._present(), self.talk_with
         self.vm.choose(entry)
+        self._voice_returns()
         self._settle()
         # The port's own: the script ends the talk with the injected Chapkin after each answer.
         # Ask on at once, so that his portrait stays until you leave (or he can't, or someone comes).
