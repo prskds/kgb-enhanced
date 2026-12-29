@@ -417,6 +417,10 @@ step. At the end every pixel below colour 0xa0 is cleared (0xa51). Kept in `kgb/
 - Music cues: [0x719] is incremented and indexes the table at DS 0x776 (SQX) or 0x786 (M32 when
   the MIDI driver is chosen): KURSK BUROKRAT GORBI2 GOULAG PARADISE MACHINE; -2 = MORNING,
   -1 = CRYOMUS. The intro sets it to 0, so KURSK plays through the video and the credits.
+- The end of KGB: the script writes 240 into next_chapter (cur+0x3a). At that write KGBPRG (@0x3fa9) plays
+  GENEZ.SQX (sub_1fc1, sub_7850) on black, then the script goes on to its last choices (restart, load, quit).
+  `# T n` is the n-th portrait of the chapters' lists one after the other (1-10 chapter 1, 11-18 chapter 2, 19
+  chapter 3, 20-27 chapter 4), placed by its own header words (+0x0a x, +0x0c y): five stand at the right.
 - Credits files (variant-A packed text): lines `# x y text` (x = centre, 0 = 160; y = top),
   `#` alone ends a page (held 500 ticks), `# P n` ends one held n ticks, `# T n` shows portrait n
   (end credits), `# X` stops. Player @0x893d: each page is drawn on black in 5 steps (level 10, 8,

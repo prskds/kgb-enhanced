@@ -367,6 +367,7 @@ class Portrait:
             self.sequences.append(steps)
         self.frames = frames
         self.pal = pal
+        self.left = struct.unpack_from("<H", d, 0x0A)[0]    # where it stands: 0, or by the right edge
         w = max(frames[f].stride + x for f, x, y in self.pictures[0])
         h = max(frames[f].h + y for f, x, y in self.pictures[0])
         self.size = (w, h)
@@ -2891,7 +2892,7 @@ class Display(Smooth):
             step = (pygame.time.get_ticks() // 150) % len(pic.talking)
             face = pic.talking[step]
         at = (0, VIEW_H - pic.size[1])
-        under = surf.subsurface((at, face.get_size())).copy() if mine else None
+        under = surf.subsurface((0, 0, SCREEN_W, VIEW_H)).copy() if mine else None
         surf.blit(face, at)
         if mine:                                      # the redrawn face (each talking frame has its own)
             patches, room = self._patches(), kept[behind][1]
@@ -2909,18 +2910,20 @@ class Display(Smooth):
                     if hires is None:
                         return None
                     w, h = face.get_size()
-                    if own and hires.get_size() == (w * 4, h * 4):
-                        hires = self._own_outline(hires, copies.get(id(room), room), at, band, dark)
+                    high = max(h, hires.get_height() // 4)       # (some are redrawn taller)
+                    top = VIEW_H - high
+                    if own and hires.get_size() == (w * 4, high * 4):
+                        hires = self._own_outline(hires, copies.get(id(room), room), (0, top), band, dark)
                     else:
                         hires = hires.copy()          # (not the patches' own: see _warm)
-                    ref = under.copy()
-                    ref.blit(face, (0, 0))
+                    ref = under.subsurface((0, top, w, high)).copy()
+                    ref.blit(face, (0, high - h))
                     have = kept.setdefault(key, (ref, hires))
                 return have
 
             now = entry(face)
             if now is not None:
-                self._under(*now, *at)
+                self._under(*now, 0, VIEW_H - now[0].get_height())
                 talk = behind + (band, shade)
                 if band and self.animate and self.__dict__.get("_talk_key") != talk:
                     self._talk_key = talk             # a new line: the mouths to come, in order

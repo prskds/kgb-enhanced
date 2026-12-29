@@ -58,29 +58,44 @@ def ms(ticks):
 
 
 def credit_pages(text):
-    """GENEA.SQX: `# x y text` lines (x 0 = centred), `#` ends a page, `# P n` ends one held n
-    ticks, `# X` stops; ';' lines are comments. [(lines [(x, y, text)], ticks)]."""
-    pages, lines = [], []
+    """The pages of GENEA.SQX: [(lines [(x, y, text)], ticks)]."""
+    return [(lines, ticks) for lines, ticks, _ in cast_pages(text)]
+
+
+def cast_pages(text):
+    """GENEA.SQX, GENEZ.SQX: `# x y text` lines (x 0 = centred), `#` ends a page, `# P n` ends one
+    held n ticks, `# T n` shows portrait n beside the next one (closing credits), `# X` stops; ';'
+    lines are comments. [(lines [(x, y, text)], ticks, portrait or 0)]."""
+    pages, lines, who = [], [], 0
     for raw in text.splitlines():
         s = raw.strip()
         if not s.startswith("#"):
             continue
         parts = s[1:].strip().split(None, 2)
-        if not parts:
-            pages.append((lines, PAGE_TICKS))
-            lines = []
-        elif parts[0].upper() == "P":
-            pages.append((lines, int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else PAGE_TICKS))
-            lines = []
+        if not parts or parts[0].upper() == "P":
+            if lines:
+                pages.append((lines, int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else PAGE_TICKS, who))
+                lines, who = [], 0
         elif parts[0].upper() == "X":
             break
         elif parts[0].upper() == "T":
-            continue                                  # a portrait (end credits only)
+            who = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         elif len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
             lines.append((int(parts[0]), int(parts[1]), parts[2] if len(parts) > 2 else ""))
     if lines:
-        pages.append((lines, PAGE_TICKS))
-    return [p for p in pages if p[0]]
+        pages.append((lines, PAGE_TICKS, who))
+    return pages
+
+
+def credit_font(game):
+    """The credits' letters, POLCG.SQX, in the title's colours."""
+    font = parse_bank(decompress_a(game.read("POLCG.SQX"), 2)[0])
+    used = {c for gl in font if gl and gl.pixels for c in gl.pixels if c}
+    if used <= set(CONSPIRACY_FONT):
+        for gl in font:
+            if gl and gl.pixels:
+                gl.pixels = bytes(CONSPIRACY_FONT.get(c, c) for c in gl.pixels)
+    return font
 
 
 class Opening:
@@ -125,12 +140,7 @@ class Opening:
         self.loop_from = None                         # where the credits start (they repeat)
         if game.has("GENEA.SQX") and game.has("POLCG.SQX") and game.has("KGB.SEK"):
             self.loop_from = t
-            font = parse_bank(decompress_a(game.read("POLCG.SQX"), 2)[0])
-            used = {c for gl in font if gl and gl.pixels for c in gl.pixels if c}
-            if used <= set(CONSPIRACY_FONT):
-                for gl in font:
-                    if gl and gl.pixels:
-                        gl.pixels = bytes(CONSPIRACY_FONT.get(c, c) for c in gl.pixels)
+            font = credit_font(game)
             text = decompress_a(game.read("GENEA.SQX"), 2)[0].decode("latin1")
             # The credits belong to the title: a click in either ends the opening.
             self.credits = _Credits(frames[-1], game.read("KGB.SEK")[:0x300], pal)
@@ -520,6 +530,72 @@ class Sharp:
         layer.set_alpha(round(255 * max(0.0, min(1.0, level))))
         out.blit(layer, at)
         layer.set_alpha(255)
+        return out
+
+
+class Ending:
+    """The closing credits, GENEZ.SQX in the POLCG.SQX font, once the game is won (KGBPRG @0x3fa9,
+    sub_7850): on black, each page 5 steps in, held, 5 steps out, then black for 50 ticks. The cast
+    has its portraits: `# T n` is the n-th of `names`, the chapters' lists one after the other.
+    With k > 1 (Enhanced, Redrawn) they stand on the bottom of the screen, and fade evenly."""
+    DOWN, TEXT_DOWN = 51, 25                          # portraits and text, lower than there
+    FADE_MS = 350
+
+    def __init__(self, game, display, names, k=1, px=1, patches=None):
+        self.game, self.display, self.names = game, display, names
+        self.k, self.px, self.patches = k, px, patches
+        self.pages, self.length = [], 0.0             # (start ms, held ms, lines, portrait's file)
+        self._made, self._shapes = (None, None), {}
+        if not all(game.has(n) for n in ("GENEZ.SQX", "POLCG.SQX", "KGB.SEK")):
+            return
+        self.font = credit_font(game)
+        self.pal = title_frames(game)[0]
+        self.fade = self.FADE_MS if k > 1 else ms(FADE_STEPS * FADE_STEP_TICKS)
+        for lines, ticks, who in cast_pages(decompress_a(game.read("GENEZ.SQX"), 2)[0].decode("latin1")):
+            self.pages.append((self.length, ms(ticks), lines, names[who - 1] if 0 < who <= len(names) else None))
+            self.length += 2 * self.fade + ms(ticks) + ms(BLACK_TICKS)
+
+    def next_page(self, t):
+        """When the page after the one at t ms begins; the end after the last."""
+        return next((p[0] for p in self.pages if p[0] > t), self.length)
+
+    def frame(self, t):
+        """The picture at t ms, at k times."""
+        n = max((i for i, p in enumerate(self.pages) if p[0] <= t), default=0)
+        start, held = self.pages[n][:2]
+        t -= start
+        level = t / self.fade if t < self.fade else 1 - (t - self.fade - held) / self.fade
+        level = max(0.0, min(1.0, level))
+        if self.k == 1:                               # in steps, as there
+            level = math.ceil(level * FADE_STEPS) / FADE_STEPS
+        if self._made[0] != n:
+            self._made = n, self._page(*self.pages[n][2:])
+        return self._made[1] if level == 1 else _dim(self._made[1], level)
+
+    def _page(self, lines, name):
+        k, px = self.k, self.px
+        out = pygame.Surface((320 * k, 200 * k), depth=24)
+        pic = self.display.portrait(name) if name else None
+        if pic is not None:
+            hi = self.patches.hires(pic.face, room="c4") if self.patches else None
+            w, h = pic.face.get_size()
+            if hi is not None:
+                h = hi.get_height() // 4              # (some are redrawn taller)
+            face = pygame.transform.scale(pic.face, (w * k, h * k)) if hi is None else \
+                pygame.transform.smoothscale(hi, (w * k, h * k))
+            out.blit(face, (pic.left * k, (149 + (self.DOWN if k > 1 else 0) - h) * k))
+        letters = Opening._page(lines, self.font)
+        one = pygame.Surface((320, 200), pygame.SRCALPHA)
+        for o, c in letters.items():
+            one.set_at((o % 320, o // 320), tuple(self.pal[c]) + (255,))
+        box = one.get_bounding_rect()
+        if isinstance(self.patches, Redrawn):
+            box = box.inflate(4, 4).clip(one.get_rect())
+            layer = clean_letters(letters, self.pal, box, px, self._shapes)
+        else:
+            layer = pygame.transform.scale(one.subsurface(box), (box.w * px, box.h * px))
+        x, y = box.x + box.w / 2, box.y + box.h / 2 + (self.TEXT_DOWN if k > 1 else 0)
+        out.blit(layer, (round(x * k - layer.get_width() / 2), round(y * k - layer.get_height() / 2)))
         return out
 
 

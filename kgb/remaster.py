@@ -92,6 +92,18 @@ def moved(h0, big0, big):
     return out
 
 
+def taller(surf, size):
+    """A picture (RGBA) with clear rows above it, up to `size`: a portrait may be redrawn taller
+    than the original, which cut Guzenko's head off at the top."""
+    import pygame
+    w, h = surf.get_size()
+    if size[0] != w or size[1] <= h or not surf.get_flags() & pygame.SRCALPHA:
+        return surf
+    out = pygame.Surface(size, pygame.SRCALPHA)
+    out.blit(surf, (0, size[1] - h), special_flags=pygame.BLEND_RGBA_ADD)
+    return out
+
+
 class Remaster:
     """The patches found in remaster/, applied on demand and kept."""
 
@@ -150,13 +162,14 @@ class Remaster:
                     alpha = pygame.image.tobytes(a, "RGB")[0::3]
                 src = surf.convert_alpha() if alpha is not None else surf.convert()
                 big = pygame.transform.scale(src, (surf.get_width() * SCALE, surf.get_height() * SCALE))
+                small, big = big.get_size(), taller(big, rgb.get_size())
                 if key in self.bases:                 # relative to frame 00's redraw
                     first, k0 = self._first.get(key.partition("@")[0], (None, None))
                     h0 = self.hires(first, self.bases[key]) if k0 == self.bases[key].partition("@")[0] else None
                     if h0 is None or first.get_size() != surf.get_size():
                         raise OSError("no frame 00")
-                    big = moved(h0, pygame.transform.scale(first.convert_alpha(), big.get_size()),
-                                pygame.transform.scale(surf.convert_alpha(), big.get_size()))
+                    big = moved(h0, taller(pygame.transform.scale(first.convert_alpha(), small), big.get_size()),
+                                taller(pygame.transform.scale(surf.convert_alpha(), small), big.get_size()))
                 if rgb.get_size() == big.get_size() and (alpha is None or len(alpha) == big.get_width() * big.get_height()):
                     out = apply_patch(big, rgb.convert(), alpha)
                     if key in self.rest:
@@ -448,6 +461,9 @@ def make(src, up, out=PATCH_DIR, quality=95, rest=False):
         a = np.asarray(one.convert(mode)).astype(np.int16)
         b = np.asarray(Image.open(os.path.join(up, name)).convert(mode)).astype(np.int16)
         big = a.repeat(SCALE, 0).repeat(SCALE, 1)
+        more = b.shape[0] - big.shape[0]
+        if alpha and more > 0 and more % SCALE == 0:   # drawn taller (see taller)
+            big = np.pad(big, ((more, 0), (0, 0), (0, 0)))
         if b.shape != big.shape:
             print("size differs, skipped:", name, b.shape, big.shape)
             continue

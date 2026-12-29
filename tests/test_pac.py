@@ -3511,6 +3511,38 @@ class FourthCollaborator(unittest.TestCase):
                 eng.do(V.GIVE, V.CHR, E.VOVLOV)
                 self.assertEqual(any("fatal wound" in str(m) for m in eng.messages), down)
 
+    def test_the_end_goes_on_to_the_credits(self):
+        """Shot before he has his own gun back, Vovlov has none to drop; then the credits are due
+        once, and the chapter's last choices stay."""
+        import kgb.engine as E
+        import kgb.vm as V
+        for armed in (False, True):
+            for eng in self.games():
+                vm = eng.vm
+                eng.enter(27)
+                eng.messages.clear()
+                vm.data[vm.record(1, E.VOVLOV) + V.CHR_ROOM] = 27
+                vm.data[vm.record(3, E.PISTOL) + V.ITEM_OWNER] = V.CARRIED
+                vm.mark_said(0xC000 | E.VOVLOV_DOWN)
+                if armed:
+                    vm.mark_said(0xC000 | E.VOVLOV_ARMED)
+                eng.held = E.PISTOL
+                eng.do(V.USE_ON, V.CHR, E.VOVLOV)
+                said = " ".join(str(m) for m in eng.messages)
+                self.assertIn("clutches at the fatal wound", said)
+                self.assertEqual("drops his gun" in said, armed)
+                self.assertFalse(eng.ending)
+                for _ in range(60):
+                    if eng.messages:
+                        eng._dismiss()
+                        eng._next_chapter()
+                self.assertTrue(eng.ending)
+                eng.ending = False
+                eng._next_chapter()
+                self.assertFalse(eng.ending)
+                self.assertEqual((eng.chapter, vm.room), (4, 27))
+                self.assertTrue(eng.choice_list()[1])
+
     def test_the_letter_opener_in_the_statue(self):
         """It says what is still missing; then the painting slides aside."""
         from kgb import engine as E, vm as V

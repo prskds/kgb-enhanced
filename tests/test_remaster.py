@@ -690,6 +690,94 @@ class TitleLanding(unittest.TestCase):
         self.assertFalse(lands(None))
 
 
+@unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy/)")
+class ClosingCredits(unittest.TestCase):
+    """The credits once the game is won (kgb/title.py Ending, kgb/engine.py play_ending)."""
+
+    def setUp(self):
+        from kgb.engine import PORTRAITS
+        self.names = [n for c in sorted(PORTRAITS) for n in PORTRAITS[c]]
+
+    def test_the_cast_has_its_faces(self):
+        from kgb.display import Display
+        from kgb.title import Ending
+        for k in (1, 3):
+            e = Ending(CSP, Display(CSP), self.names, k, k)
+            cast = [(p[3], p[2][-1][2].split()[-1]) for p in e.pages if p[3]]
+            self.assertEqual(len(cast), 19)
+            for pair in (("VOVL", "Vovlov"), ("VANY", "Vanya"), ("SAVI", "Savinkov"), ("PROF", "Tsibulenko")):
+                self.assertIn(pair, cast)
+            for name, right in (("VOVL", False), ("VANY", True)):         # he stands by the right edge
+                start = next(p[0] for p in e.pages if p[3] == name)
+                shot = e.frame(start + e.fade + 1)
+                self.assertEqual(shot.get_size(), (320 * k, 200 * k))
+                sides = [sum(1 for x in range(a * k, b * k, 2 * k) for y in range(90 * k, 145 * k, 2 * k)
+                             if sum(shot.get_at((x, y))[:3]) > 60) for a, b in ((0, 100), (220, 320))]
+                self.assertEqual(sides[1] > sides[0], right, (k, name, sides))
+                self.assertEqual(pygame.transform.average_color(e.frame(start))[:3], (0, 0, 0))
+            self.assertEqual(e.next_page(0), e.pages[1][0])
+            self.assertEqual(e.next_page(e.length - 1), e.length)
+
+    def test_they_play_with_the_title_tune(self):
+        from kgb.display import Display
+        from kgb.engine import Engine, play_ending
+
+        class Box:
+            def __init__(self, playing):
+                self.playing, self.began = playing, []
+
+            def start(self, name=None):
+                self.began.append(name)
+
+            def update(self):
+                pass
+        eng = Engine(CSP, 4)
+        for on in (True, False):                       # (off stays off)
+            eng.jukebox = Box(on)
+            pygame.event.clear()
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0))
+            shown = []
+            self.assertTrue(play_ending(eng, Display(CSP), None, lambda w, img: shown.append(img)))
+            self.assertTrue(shown)
+            self.assertEqual(eng.jukebox.began, ["BUROKRAT"] if on else [])
+        pygame.event.post(pygame.event.Event(pygame.QUIT))
+        self.assertFalse(play_ending(eng, Display(CSP), None, lambda w, img: None))
+
+
+@unittest.skipUnless(CSP, "needs the Conspiracy copy (conspiracy/)")
+class TallerPortrait(unittest.TestCase):
+    def test_guzenko_has_a_whole_head(self):
+        """Redrawn: his picture is taller than the original, which cut his head off at the top."""
+        from kgb.display import VIEW_H, Display
+        from kgb.engine import Engine, Message
+        from kgb.remaster import Redrawn
+        eng, d = Engine(CSP, 1), Display(CSP)
+        eng.options["graphics"], d.hires_k = "redrawn", 4
+        faces = d.portrait("GUZE").talking
+        patches = Redrawn(Remaster())
+        patches.family(faces)
+        big = [patches.hires(f) for f in faces]
+        if big[0] is None or big[0].get_height() <= 4 * faces[0].get_height():
+            self.skipTest("no such pictures here")
+        self.assertEqual({b.get_size() for b in big}, {big[0].get_size()})
+        who = next(c for c in range(1, eng.vm.count(1)) if eng.portrait_file(c) == "GUZE")
+        room, zone = next((r, z) for r in range(1, eng.pack.room_count + 1) for z in eng.pack.room(r).zones
+                          if z.character and z.character[0] == who)
+        eng.messages.clear(), eng.tail_effects.clear(), eng._effects.clear()
+        m = Message("Good.", who)
+        m.scene, m.portrait = (room, {who: zone.character[1]}), "GUZE"
+        eng.messages.append(m)
+        f = d.compose(eng, (300, 190))
+        s = pygame.transform.scale(f, (1280, 800)).convert()
+        d.draw_remaster(s, f, 4, 0, 0, 1)
+        top = 4 * (VIEW_H - faces[0].get_height())      # where the original's picture begins
+        for y in (top - 20, top - 40):                  # his forehead, above that
+            x = 270
+            want = big[0].get_at((x, y - 4 * VIEW_H + big[0].get_height()))
+            self.assertGreater(want[3], 250)
+            self.assertTrue(all(abs(a - b) < 12 for a, b in zip(want[:3], s.get_at((x, y))[:3])), (want, s.get_at((x, y))))
+
+
 class ChapterClothes(unittest.TestCase):
     """A portrait may wear other clothes in one chapter: "<fingerprint>@c<chapter>"."""
 

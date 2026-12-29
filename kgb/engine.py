@@ -228,8 +228,11 @@ LAMPS_STILL_ON = ("The letter-opener fits the wound, but nothing gives. All the 
 MANAGERESS, HER_DESK = 23, 128
 OPENER_BACK = "The manageress is beside you before you can pocket it. She takes the letter-opener and lays it back on the desk."
 OPENER_HERS = "That is mine, if you don't mind! The exhibits are on the walls. My desk is not one of them."
-# Chapter 4, the end: Vovlov on the floor, his pistol in your hand.
+# Chapter 4, the end: Vovlov on the floor, Savinkov's pistol in your hand. A minute later Vovlov
+# "recovers his own gun"; shot before that, he has none to drop.
 PISTOL, VOVLOV, VOVLOV_DOWN = 10, 16, 1283
+VOVLOV_ARMED, VOVLOV_DIES, DROPS_HIS_GUN = 1285, 1287, "Vovlov drops his gun and "
+THE_END = 240                       # next_chapter: the closing credits (KGBPRG @0x3fa9)
 GREENBERG = 40                      # chapter 4: the American in the bookseller's cellar
 CONTACT, PARK_BENCH, PARK_GATE = 5, 20, 21      # chapter 2: the man Romeo meets, in Ladoga Park
 CONTACT_ARRIVES = "A surly-looking man in a leather jacket walks past you into the park, and sits down on the bench."
@@ -416,6 +419,7 @@ class Engine(Hooks):
         self.pack = None
         self.carry = {}           # chapter -> the byte the previous chapter handed it
         self.finished = False     # the script asked to quit (next_chapter 255)
+        self.ending = False       # the game is won: the closing credits are due (next_chapter 240)
         self.jukebox = None       # kgb.music.Music when the game runs with sound
         self.options = load_options()     # the port's settings (graphics), kept between runs
         self.options_changed = False      # the window must be made again (run() does it)
@@ -1233,6 +1237,10 @@ class Engine(Hooks):
         if v == 255:
             self.finished = True
             return False
+        if v == THE_END:                              # then this chapter's last choices, as there
+            self.ending = True
+            self.vm.data[self.vm.cur + V.NEXT_CHAPTER] = self.chapter
+            return False
         if v == 253:
             if self._backtrack:
                 self._restore(self._backtrack)
@@ -1262,7 +1270,7 @@ class Engine(Hooks):
         self._deal_without_you(phrase)
         phrase = self._savinkov_comes(phrase)
         own = self.warnings.instead(phrase, self.options["warnings"]) or self._guard_line(phrase) or \
-            self._contact_leaves(phrase) or self._boat_line(phrase)
+            self._contact_leaves(phrase) or self._boat_line(phrase) or self._vovlov_dies(phrase)
         self._piece(own or self.text.get(phrase), more, self._who(narration))  # own: kgb/warnings.py
         then = self.warnings.after(phrase) if self.options["warnings"] else None
         if then:
@@ -1376,6 +1384,14 @@ class Engine(Hooks):
         the pistol was offered to him ("doesn't want the pistol") while he got his breath back."""
         return (self.chapter, verb, kind, n, held) == (4, V.GIVE, V.CHR, VOVLOV, PISTOL) and \
             self.vm.said(VOVLOV_DOWN)
+
+    def _vovlov_dies(self, phrase):
+        """The port's own (chapter 4): the one line for his death has him drop his gun, also while
+        it still lies out of his reach. Then the line goes without it."""
+        if self.chapter != 4 or phrase != VOVLOV_DIES or self.vm.said(VOVLOV_ARMED):
+            return None
+        line = self.text.get(phrase)
+        return "Vovlov " + line[len(DROPS_HIS_GUN):] if line.startswith(DROPS_HIS_GUN) else None
 
     def _opener_guarded(self, item, kind, n):
         """The port's own (chapter 4): the manageress takes the letter-opener back as long as she
@@ -3449,6 +3465,62 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
         clock.tick(60)
 
 
+def play_ending(eng, display, window, present_image, last=None, ctrl_r=None):
+    """The closing credits (kgb/title.py Ending) once the game is won, with the title's tune. `last`:
+    the picture on screen, which goes out to black first. A click or a key goes on to the next
+    page, Esc ends them. False if the window was closed."""
+    import pygame
+    from .display import letter_px
+    from .title import Ending, TITLE_TUNE, SKIP_FADE_MS, _dim
+    k = getattr(display, "hires_k", 0)
+    new = k >= 2 and enhanced(eng.options)
+    patches = display._patches() if new and display._remaster_on(eng) else None
+    try:
+        ending = Ending(eng.game, display, [n for c in sorted(PORTRAITS) for n in PORTRAITS[c]],
+                        k if new else 1, letter_px(k) if new else 1, patches)
+    except Exception:
+        return True                                   # a file it cannot read: on with the game
+    if not ending.length:
+        return True
+    clock = pygame.time.Clock()
+    t0 = pygame.time.get_ticks()
+    while last is not None and pygame.time.get_ticks() - t0 < GAME_FADE_MS:
+        pygame.event.pump()
+        present_image(window, _dim(last, 1 - (pygame.time.get_ticks() - t0) / GAME_FADE_MS))
+        clock.tick(60)
+    if eng.jukebox and eng.jukebox.playing:           # (not if the player has turned it off)
+        eng.jukebox.start(TITLE_TUNE)
+    t0, fading = pygame.time.get_ticks(), None        # (picture, fade start, where to go after)
+    while True:
+        now = pygame.time.get_ticks()
+        for ev in _events():
+            if ev.type == pygame.QUIT:
+                return False
+            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_r and ev.mod & pygame.KMOD_CTRL:
+                if ctrl_r:
+                    ctrl_r()
+                continue
+            if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN) and fading is None:
+                esc = ev.type == pygame.KEYDOWN and getattr(ev, "key", None) == pygame.K_ESCAPE
+                fading = (ending.frame(now - t0), now, ending.length if esc else ending.next_page(now - t0))
+        if fading:
+            img, start, to = fading
+            left = 1 - (now - start) / SKIP_FADE_MS
+            if left > 0:
+                img = _dim(img, left)
+            else:
+                t0, fading = now - to, None
+        if not fading:
+            if now - t0 >= ending.length:
+                return True
+            img = ending.frame(now - t0)
+            t0 += max(0, pygame.time.get_ticks() - now - 30)      # it had to be made: nothing is lost
+        if eng.jukebox:
+            eng.jukebox.update()
+        present_image(window, img)
+        clock.tick(60)
+
+
 def welcome_choice(eng, display, window, present_image, view, ctrl_r=None):
     """The first start (the port's own): before anything else, Graphics (Enhanced or Classic),
     Music (Enhanced, Original or MIDI; each played as it is picked), Warnings and Hints (on or
@@ -3869,6 +3941,15 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             if not how_to_play(eng, display, window, present_image, view, toggle_recording):
                 running = False
                 break
+        if eng.ending:                                # the game is won (240)
+            eng.ending = False
+            k, ox, oy = view
+            last = window.subsurface((ox, oy, SCREEN_W * k, SCREEN_H * k)).copy()
+            if not play_ending(eng, display, window, present_image, last, toggle_recording):
+                running = False
+                break
+            display._key = display._fade = None       # (the last speaker's face does not come back)
+            fade[0], shown[0] = (pygame.time.get_ticks(), True), None
         if eng.finished:                              # Quit, from the menu or the script (255)
             running = False
             fade[0] = (pygame.time.get_ticks(), False)

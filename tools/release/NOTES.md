@@ -1,5 +1,10 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.10:
+- **The end of the game:** once Protopopov has spoken, the picture fades out and the closing credits play, as in the original: "The End", the makers, then the cast with their portraits. The title's tune plays with them. A click goes on to the next page, Esc skips the rest. Until now the port just stopped there.
+- **Chapter 4:** shoot Vovlov before he has got his own gun back, and the text no longer says that he drops it.
+- **Redrawn:** Guzenko's head is larger in his portrait.
+
 New in 0.2.9:
 - **Chapter 4, the end:** with Vovlov on the floor, a click with the pistol shoots him. Before, the pointer offered him the pistol ("doesn't want the pistol") unless you picked Use yourself, while he got his breath back.
 - **Chapter 4, the gallery:** the manageress no longer lets you take the letter-opener from her desk while she is about.
