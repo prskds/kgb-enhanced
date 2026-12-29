@@ -1,5 +1,12 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.9:
+- **Chapter 4, the end:** with Vovlov on the floor, a click with the pistol shoots him. Before, the pointer offered him the pistol ("doesn't want the pistol") unless you picked Use yourself, while he got his breath back.
+- **Chapter 4, the gallery:** the manageress no longer lets you take the letter-opener from her desk while she is about.
+- **All three looks:** someone who turns round or draws a gun fades from one picture into the next, as in the original game. Here it was a sudden jump.
+- **Redrawn, people:** Rita is painted anew. The same person now looks the same everywhere: Savinkov, Chapkin, the ship's mechanic, the man in the wheelchair and the blonde at the hotel bar. The family and the women of Kursk Street have more natural faces, and the people on the boat's decks have clean outlines again.
+- **Redrawn, Uncle Vanya:** in the last scene he has the face of his portrait and a smaller head, and in the portrait his shoulder is no longer cut off. Vovlov looks at you while he waits for your answer.
+
 New in 0.2.8:
 - **Phones:** a page on how to play at the first start (also in the settings, on computers too), and a lighter opening animation in Redrawn. Replies no longer run into the line of text at the bottom.
 - **Chapter 1, Belussov:** more replies get you into his apartment: an apology, asking who else might know, being nice, or knocking again. Insults and threats still shut the door.

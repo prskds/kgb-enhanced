@@ -228,7 +228,9 @@ characters (`cur[0x29]` set to 0 for it), the 80x38 piece at x = centre of the s
 160 on), y = top of the zone (at most 0x6e), enlarged 4x by the video driver to fill the view; the portrait at
 (0,16), 150x133 (portrait header words at 0x0a-0x10). A DOSBox capture of the original (70 frames a second)
 shows: a character arriving = a 1-pixel XOR rectangle growing from the door's centre to the sprite's box (15
-frames), then the sprite dissolving in pixel by pixel (30 frames); leaving = the reverse; changing room = a wipe
+frames), then the sprite dissolving in pixel by pixel (30 frames); leaving = the reverse; a character given another
+picture (standing, then sitting; a turn; a gun drawn) = the old one dissolving into the new, always (set_var 0x3e at
+@0x3ac8 -> sub_458b, the driver's dissolve over both boxes); changing room = a wipe
 in 16-pixel columns from the side of the door used (20 frames); going into a portrait = the room (characters
 included) zooming towards the 80x38 piece over about 7 frames, laid over the previous picture as a mesh of 4x4
 cells that fills in, before the portrait screen. Travelling to another place (room byte 1, the place: 1 the streets, 2 Department P, 3 Uncle

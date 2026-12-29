@@ -224,6 +224,12 @@ STATUE, SWORD, LETTER_OPENER, PAINTING_LAMPS = 130, 7, 9, 152
 SWORD_IN_THE_WAY = "The martyr has only one wound, and the sword is still in it."
 LAMPS_STILL_ON = ("The letter-opener fits the wound, but nothing gives. All the while the lamps above the "
                   "painting keep up a faint electric hum.")
+# The manageress lets nobody take the sword; the letter-opener on her desk she did not mind.
+MANAGERESS, HER_DESK = 23, 128
+OPENER_BACK = "The manageress is beside you before you can pocket it. She takes the letter-opener and lays it back on the desk."
+OPENER_HERS = "That is mine, if you don't mind! The exhibits are on the walls. My desk is not one of them."
+# Chapter 4, the end: Vovlov on the floor, his pistol in your hand.
+PISTOL, VOVLOV, VOVLOV_DOWN = 10, 16, 1283
 GREENBERG = 40                      # chapter 4: the American in the bookseller's cellar
 CONTACT, PARK_BENCH, PARK_GATE = 5, 20, 21      # chapter 2: the man Romeo meets, in Ladoga Park
 CONTACT_ARRIVES = "A surly-looking man in a leather jacket walks past you into the park, and sits down on the bench."
@@ -315,7 +321,7 @@ CHAPTER_PICTURES = ("PLACROUG", "TRAIN", "MERPETER", "TABANG")
 
 class Effect:
     """A character coming in ('in': a rectangle grows from the door to the sprite, then the
-    sprite dissolves in) or going out ('out': the reverse), moving to another spot ('swap':
+    sprite dissolves in) or going out ('out': the reverse), changing where they are ('swap':
     the old picture dissolves into the new one), or the wipe to another room."""
 
     def __init__(self, kind, scene, who=0, door=None, to=None, side=0, picture=None, text=""):
@@ -620,11 +626,11 @@ class Engine(Hooks):
                 self._effects.append(Effect("in", now_in(room, now), c,
                                             self._door(room, c, here[c], was.get(c, 0))))
             for c in [c for c in here if c in now and here[c] != now[c]]:
-                # Someone moves to another spot before your eyes (Golitsin's sister sits down,
-                # @0x54a8): the old picture dissolves into the new one, as someone arriving
-                # does. A turn of the head in place (the boat's crew between lines) is instant.
+                # Someone sits down, turns, draws a gun before your eyes: the old picture
+                # dissolves into the new one, as someone arriving does. The original does it
+                # whenever a character's picture is set to another (@0x3ac8, sub_458b).
                 a, b = now_in(room, now), now_in(room, {**now, c: here[c]})
-                if self._moved(a, b, c):
+                if self.screen_for(a) != self.screen_for(b):
                     self._effects.append(Effect("swap", a, c, to=b))
                 now[c] = here[c]
         elif 1 <= old <= self.pack.room_count:
@@ -644,31 +650,6 @@ class Engine(Hooks):
                     side = 0 if (door.x1 + door.x2) // 2 < SCREEN_W // 2 else 1
                     self._effects.append(Effect("wipe", then_in(now), to=now_in(room, here), side=side))
         return self._seen
-
-    def _figure_box(self, scene, c):
-        """The box of what character `c` adds to the picture of `scene`, or None."""
-        room, here = scene
-        rest = dict(here)
-        rest.pop(c, None)
-        a, b = self.screen_for(scene), self.screen_for(Scene(room, rest, self.scene_dark(scene)))
-        pts = [i for i in range(SCREEN_W * VIEW_H) if a[i] != b[i]]
-        if not pts:
-            return None
-        xs, ys = [i % SCREEN_W for i in pts], [i // SCREEN_W for i in pts]
-        return min(xs), min(ys), max(xs) + 1, max(ys) + 1
-
-    def _moved(self, a, b, c):
-        """Character `c` looks different in scene b than in a, and not in the same place: their
-        boxes overlap less than half (a sister standing, then sitting on the far side, 0; a
-        head turned, 0.8 and more)."""
-        p, q = self._figure_box(a, c), self._figure_box(b, c)
-        if p is None or q is None:
-            return p != q
-        ix = max(0, min(p[2], q[2]) - max(p[0], q[0]))
-        iy = max(0, min(p[3], q[3]) - max(p[1], q[1]))
-        both = ix * iy
-        union = (p[2] - p[0]) * (p[3] - p[1]) + (q[2] - q[0]) * (q[3] - q[1]) - both
-        return both < union / 2
 
     def _door_zone(self, room, link):
         if link is None:
@@ -1390,6 +1371,23 @@ class Engine(Hooks):
         self._piece(line, False, 0)
         return True
 
+    def _shoots_vovlov(self, verb, kind, n, held):
+        """The port's own (chapter 4): the script never marks Vovlov, knocked down, as out cold, so
+        the pistol was offered to him ("doesn't want the pistol") while he got his breath back."""
+        return (self.chapter, verb, kind, n, held) == (4, V.GIVE, V.CHR, VOVLOV, PISTOL) and \
+            self.vm.said(VOVLOV_DOWN)
+
+    def _opener_guarded(self, item, kind, n):
+        """The port's own (chapter 4): the manageress takes the letter-opener back as long as she
+        is anywhere about (room 0: gone), as the script has her do with the sword. True if she did."""
+        if (self.chapter, item, kind, n) != (4, LETTER_OPENER, V.LINK, HER_DESK):
+            return False
+        if not self.vm.field(1, MANAGERESS, V.CHR_ROOM) or self.vm.can_carry(MANAGERESS):
+            return False
+        self._piece(OPENER_BACK, False, 0)
+        self._piece(OPENER_HERS, False, MANAGERESS)
+        return True
+
     def _boat_line(self, phrase):
         """The port's own (chapter 3): the line about the dark decks says what that is good for.
         And as the hours slip by, the clock before the script moves it on is kept (_hours_passed)."""
@@ -1790,7 +1788,8 @@ class Engine(Hooks):
             return V.USE
         if target == (V.CHR, CHAPKIN) and not self.held and self._injected():
             return V.TALK                             # awake, and he answers
-        return self.vm.default_verb(target[0], target[1], self.held)
+        verb = self.vm.default_verb(target[0], target[1], self.held)
+        return V.USE_ON if self._shoots_vovlov(verb, *target, self.held) else verb
 
     def _injected(self):
         """Chapter 2: Chapkin has had the syringe and answers questions."""
@@ -1839,6 +1838,8 @@ class Engine(Hooks):
             self.go_through(n)
             return
         held = self.held if verb in V.HELD_VERBS else None
+        if self._shoots_vovlov(verb, kind, n, held):
+            verb = V.USE_ON
         if held and kind == V.CHR:
             self.subject = (V.ITEM, held)             # @0x0765: <1ffc> names the item ("doesn't want the …")
         self.talk_with = self.vm.talking = None
@@ -1987,6 +1988,10 @@ class Engine(Hooks):
         snapshot = dict(f, items=list(f["items"]))
         kind, n = f["target"]
         self.subject = (V.ITEM, item)
+        if self._opener_guarded(item, kind, n):
+            self.found = None
+            self._settle()
+            return
         if kind == V.CHR:
             self.vm.take_from(item, n)
         else:

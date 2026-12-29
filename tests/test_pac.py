@@ -1088,9 +1088,9 @@ class Conversations(unittest.TestCase):
         eng._observe()                                           # no change: nothing more
         self.assertEqual(eng._effects, [])
 
-    def test_a_turn_of_the_head_is_instant(self):
+    def test_a_turn_on_the_spot_dissolves_too(self):
         """Chapter 3, on deck: Savinkov turning between lines (@0x2462: sprite 304 -> 313) stays
-        where he is: no dissolve."""
+        where he is, and dissolves all the same (KGBPRG @0x3ac8: every change of picture does)."""
         import struct
         from kgb.vm import CHR_ROOM, CHR_SPRITE
         eng = self.engine(3)
@@ -1101,7 +1101,7 @@ class Conversations(unittest.TestCase):
         eng._effects.clear()
         struct.pack_into("<H", vm.data, vm.record(1, 3) + CHR_SPRITE, 313)
         eng._observe()
-        self.assertEqual([e.kind for e in eng._effects], [])
+        self.assertEqual([(e.kind, e.who) for e in eng._effects], [("swap", 3)])
 
     def test_warnings_in_golitsins_office(self):
         """Arriving the first time: someone is watching. Leaving 17 Red October Street (not
@@ -3470,6 +3470,46 @@ class FourthCollaborator(unittest.TestCase):
                     eng.messages.clear()
                     eng.go_through(self.street_door(eng, 30, LEAVE))     # now the cab is offered
                     self.assertIn("You hail a cab.", [t for _, t, _ in eng.choice_list()[1]])
+
+    def test_the_manageress_minds_her_letter_opener(self):
+        """Chapter 4: while she is about she takes it back, as she does the sword; with her gone
+        it is yours."""
+        import kgb.engine as E
+        import kgb.vm as V
+        for where, taken in ((25, False), (26, False), (24, False), (0, True)):
+            for eng in self.games():
+                vm = eng.vm
+                eng.enter(26)
+                eng.messages.clear()
+                vm.data[vm.record(1, E.MANAGERESS) + V.CHR_ROOM] = where
+                eng.do(V.INSPECT, V.LINK, E.HER_DESK)
+                eng.messages.clear()
+                self.assertIsNotNone(eng.found)
+                eng._take_found(E.LETTER_OPENER, (0, 0, 9, 9))
+                self.assertEqual(vm.field(3, E.LETTER_OPENER, V.ITEM_OWNER) == V.CARRIED, taken)
+                self.assertEqual(E.OPENER_HERS in eng.messages, not taken)
+                if not taken:
+                    self.assertEqual([m.speaker for m in eng.messages], [0, E.MANAGERESS])
+                    self.assertEqual(vm.field(3, E.LETTER_OPENER, V.ITEM_LINK), E.HER_DESK)
+
+    def test_the_pistol_is_not_offered_to_vovlov(self):
+        """The end: with him down, the pointer's own verb shoots him; before, it is a gift."""
+        import kgb.engine as E
+        import kgb.vm as V
+        for down in (False, True):
+            for eng in self.games():
+                vm = eng.vm
+                eng.enter(27)
+                eng.messages.clear()
+                vm.data[vm.record(1, E.VOVLOV) + V.CHR_ROOM] = 27
+                vm.data[vm.record(3, E.PISTOL) + V.ITEM_OWNER] = V.CARRIED
+                if down:
+                    vm.mark_said(0xC000 | E.VOVLOV_DOWN)
+                eng.held = E.PISTOL
+                verb = eng.default_verb((V.CHR, E.VOVLOV))
+                self.assertEqual(verb, V.USE_ON if down else V.GIVE)
+                eng.do(V.GIVE, V.CHR, E.VOVLOV)
+                self.assertEqual(any("fatal wound" in str(m) for m in eng.messages), down)
 
     def test_the_letter_opener_in_the_statue(self):
         """It says what is still missing; then the painting slides aside."""
