@@ -216,12 +216,13 @@ class Redrawn(Remaster):
         x y rx ry ...", ovals in the figure's own pixels). Empty for one behind a table, in bed."""
         return self.grounds.get(fingerprint(surf), ()) if self.grounds else ()
 
-    def front(self, surf, room=None, chapter=None):
+    def front(self, surf, room=None, chapter=None, x=None):
         """For a figure that stands behind things of its room: white, its alpha what shows of the
-        figure beside them ("<fingerprint>@<room>.front.png", grey), at 4x. None without one."""
+        figure beside them ("<fingerprint>@<room>.front.png", grey), at 4x. None without one. What
+        slides (the painting, chapter 4) has one for each place `x`: "...@<room>,<x>.front.png"."""
         import pygame
         key, (w, h) = fingerprint(surf), surf.get_size()
-        for k in ("%s@%s.%s" % (key, chapter, room), "%s@%s" % (key, room)):
+        for k in ("%s@%s,%s" % (key, room, x), "%s@%s.%s" % (key, chapter, room), "%s@%s" % (key, room)):
             if k not in self.fronts:
                 name, out = os.path.join(self.folder, k + ".front.png"), None
                 if os.path.exists(name):

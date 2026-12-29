@@ -136,6 +136,20 @@ class WhatCanBeUsed(unittest.TestCase):
                     self.assertEqual(self.eng.choice_at(*self.eng.menu_point(int(sx), int(sy)))[0], entry)
                 self.eng.menu = None
 
+    def test_replies_stay_above_the_line_of_text(self):
+        from kgb import display
+        for big in (False, True):
+            for long in (False, True):                # a long reply: too wide to be drawn bigger
+                items = [(n, "A reply" + " that goes on and on and on" * (long and n == 1), False) for n in range(6)]
+                with mock.patch.object(display, "BIGGER", big), \
+                        mock.patch.object(self.eng, "choice_list", lambda: (None, items)):
+                    self.eng.messages.clear()
+                    self.d.compose(self.eng, (1, 1), None)
+                    x, y, w, h = self.eng.choice_box()[:4]
+                    r, (_, cy) = self.eng.menu_ratio, self.eng.menu_centre()
+                    self.assertGreater(len(self.eng.choice_box()[5]), 3)
+                    self.assertLessEqual(cy + (y + h - cy) * r, display.STRIP_Y + 0.01, (big, long, r))
+
 
 @unittest.skipIf(pygame is None, "pygame is not installed")
 class Screen(unittest.TestCase):
@@ -217,6 +231,38 @@ class MusicProcess(unittest.TestCase):
         self.assertEqual(len(pipe.get(5)), 300000)
         self.assertIsNone(pipe.get(5))
         process.terminate()
+
+
+@unittest.skipIf(pygame is None or not find_game(CONSPIRACY), "needs pygame and the Conspiracy copy")
+class HowToPlay(unittest.TestCase):
+    def test_the_page_fits(self):
+        from kgb import display as D
+        from kgb.engine import Engine
+        eng = Engine(find_game(CONSPIRACY), 1)
+        for on_phone in (True, False):
+            with mock.patch.object(D, "ANDROID", on_phone):
+                d = D.Display(eng.game, animate=False)
+                self.assertEqual(d.how_to_screen(eng).get_size(), (320, 200))
+                for _, does in d.HOW_TOUCH + d.HOW_MOUSE + d.HOW_PANEL:
+                    self.assertLessEqual(d.small.width(does), 238)
+        eng._game_settings_menu()
+        next(action for text, _, action in eng.menu[1] if text == "How to play")()
+        self.assertTrue(eng.teach and eng.menu is None)
+
+    def test_the_title_lands_with_less_work(self):
+        from kgb import title as T
+        from kgb.display import Display
+        from kgb.remaster import Redrawn, Remaster
+        patches = Redrawn(Remaster())
+        if not T.lands(patches):
+            self.skipTest("no title parts in redrawn/")
+        game = find_game(CONSPIRACY)
+        pygame.display.set_mode((320, 200))
+        with mock.patch.object(T, "ANDROID", True):
+            o = T.Opening(game, Display(game), T.LANDING_MS)
+            s = T.Sharp(o, 4, 3, patches)
+            self.assertEqual(s.frame(o.landing_at + 500).get_size(), (1280, 800))
+            self.assertLess(s._land().steps, 32)
 
 
 if __name__ == "__main__":

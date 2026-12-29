@@ -892,7 +892,7 @@ class Display(Smooth):
                 on = behind.subsurface((x1 * 4, y1 * 4, w * 4, h * 4)).convert_alpha()
                 on.blit(big, (0, 0))
                 big = on
-            front = self._patches().front(tile, **where) if where and hires is not None else None
+            front = self._patches().front(tile, x=p.x, **where) if where and hires is not None else None
             edge = None
             if front is not None:                     # a fine edge to what stands in front
                 front = pygame.transform.flip(front, p.hflip, p.vflip)
@@ -1865,7 +1865,7 @@ class Display(Smooth):
     WELCOME_TOGGLE = "toggle"                          # a button that turns its setting on and off
     WELCOME_ROWS = (
         ("Graphics", (("Enhanced", "graphics", "enhanced", "sharper text and pictures"),
-                      ("Redrawn", "graphics", "redrawn", "drawn anew; not finished yet"),
+                      ("Redrawn", "graphics", "redrawn", "every picture drawn anew"),
                       ("Classic", "graphics", "classic", "the look of the original"))),
         ("Music", (("Enhanced", "music", "enhanced", "the AdLib music in stereo, fuller"),
                    ("Original", "music", "original", "the AdLib card as it sounded"),
@@ -2030,6 +2030,47 @@ class Display(Smooth):
 
     BETA_TITLE = "KGB beta"
     BETA_TEXT = "The copy of KGB you are using is a beta\nand only contains chapters 1 to 3."
+
+    # What to do, and what it does: with fingers (a phone), or a mouse and keys.
+    HOW_TOUCH = (("Tap", "do what the pointer shows (look, talk, enter)"),
+                 ("Hold", "see all you can do: open, search, use, hide..."),
+                 ("Drag", "move the pointer, or scroll a list"),
+                 ("Two fingers", "light up all you can use; so does the eye"),
+                 ("Back", "close a menu, or skip"))
+    HOW_MOUSE = (("Left click", "do what the pointer shows (look, talk, enter)"),
+                 ("Right click", "see all you can do: open, search, use, hide..."),
+                 ("F2", "light up all you can use"),
+                 ("H", "a hint, if hints are on"),
+                 ("Esc", "close a menu, or skip"))
+    HOW_PANEL = (("Wrench", "save, load, hints and settings"),
+                 ("Boxes", "the map: the rooms you have been in"),
+                 ("Figure", "what you carry; take it in hand to use it"),
+                 ("Hourglass", "wait: people come and go by the clock"),
+                 ("Arrows", "rewind to an earlier moment"))
+
+    def how_to_screen(self, eng):
+        """The port's own page on how to play: the controls, then the buttons of the panel."""
+        self._ops, self._cursor_layer, self._pointers = [], None, []   # may be the first screen
+        self._text_mode(eng, getattr(self, "hires_k", 0) >= 2)
+        out = pygame.Surface((SCREEN_W, SCREEN_H))
+        out.fill(SAVES_BG)
+        bx, by, bw, bh = 8, 20, SCREEN_W - 16, 174
+        self.title_bar(out, "How to play", bx, by - 15, bw, 16)
+        pygame.draw.rect(out, PANEL, (bx, by, bw, bh))
+        pygame.draw.rect(out, PANEL_EDGE, (bx, by, bw, bh), 1)
+        pygame.draw.line(out, PANEL_LIGHT, (bx + 1, by + 1), (bx + bw - 2, by + 1))
+        y = by + 8
+        for rows in (self.HOW_TOUCH if ANDROID else self.HOW_MOUSE, self.HOW_PANEL):
+            for what, does in rows:
+                for dx in self._bold_steps():
+                    self.small.draw(out, what, bx + 8 + dx, y, TITLE_BAR)
+                self.small.draw(out, does, bx + 67, y, PANEL_TEXT)
+                y += 14
+            y += 6
+        go = "Tap to go on" if ANDROID else "Click to go on"
+        for dx in self._bold_steps():
+            self.small.draw(out, go, (SCREEN_W - self.small.width(go)) // 2 + dx, by + bh - 14, BUTTON_RED)
+        return out
 
     def beta_screen(self, eng):
         """The port's own notice at each start with the beta: what it holds."""
@@ -2238,6 +2279,8 @@ class Display(Smooth):
         who = eng.talk_with or eng.vm.talking
         if who != self._key[0] or eng.view_scene()[0] != self._key[1]:
             return None
+        if eng.messages and getattr(eng.messages[0], "speaker", 0) not in (0, None, -1, who):
+            return None                               # someone else speaks, or shouts at the door
         if eng.messages or eng.vm.choices():
             return self._key
         return None

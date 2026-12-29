@@ -518,8 +518,9 @@ HINTS = [
     dict(id="c4-secret", chapter=4, rooms=(24, 25, 26),
          when=lambda s: s.has(9),
          needs=[("item", 9, "letter-opener"), ("room", 26, "back of gallery")],
-         texts=["The statue's martyr is missing something sharp.",
-                "Use the letter-opener on the statue."],
+         texts=["The statue's martyr is missing something sharp. And the gallery's lamps are part of it.",
+                "Switch off the painting lights in the front room, take the sword out of the statue, "
+                "then use the letter-opener on the statue."],
          note="At the gallery with the letter-opener."),
     dict(id="c4-gallery", chapter=4, rooms=(24, 25, 26),
          when=lambda s: s.at(9, 26, 128),

@@ -23,6 +23,7 @@ import math
 
 import pygame
 
+from . import ANDROID
 from .cryo import decompress_a
 from .display import ringed, tinted
 from .pac import parse_bank
@@ -287,6 +288,7 @@ class _Credits:
 
 LANDING_MS = 1000                      # Redrawn: the title comes together this long
 LANDING_STEP = 1000 / 60
+PHONE_LANDING = .625, 1000 / 30        # on a phone: how large while it moves, and the step
 
 
 def lands(patches):
@@ -323,11 +325,12 @@ class Landing:
     FROM, NEAR = (430, -700), 1.5                     # where the letters come from; how much larger
 
     def __init__(self, title, patches):
-        self.steps = int(LANDING_MS / LANDING_STEP)
+        self.z, self.step = PHONE_LANDING if ANDROID else (1, LANDING_STEP)
+        self.steps = round(LANDING_MS / self.step)
         self.made = {}
         self.parts, self.dark = {}, {}
         for name in ("wall", "star", "sword", "hammer", "letters"):
-            big = patches.hires(title, room=name)
+            big = self._sized(patches.hires(title, room=name))
             if name == "wall":
                 self.wall = big.convert(24)
                 continue
@@ -336,10 +339,14 @@ class Landing:
             shade = piece.copy()
             shade.fill((0, 0, 0, 255), special_flags=pygame.BLEND_RGBA_MULT)
             self.parts[name], self.dark[name] = (piece, box), shade
-        self.end = patches.hires(title).convert(24)
+        self.end = self._sized(patches.hires(title)).convert(24)
+
+    def _sized(self, img):
+        return img if self.z == 1 else pygame.transform.smoothscale(img, [round(n * self.z) for n in self.SIZE])
 
     def _lay(self, out, name, size, own, at, fall, dark, level=1.0):
-        """A part `size` as large, its point `own` at `at` (1280x800), over its shadow."""
+        """A part `size` as large, its point `own` at `at` (pixels of the picture made), over its
+        shadow, `fall` (of 1280x800) away."""
         piece, box = self.parts[name]
         shade = self.dark[name]
         if size != 1:
@@ -348,7 +355,7 @@ class Landing:
             shade = pygame.transform.smoothscale(shade, to)
         x, y = round(at[0] + (box.x - own[0]) * size), round(at[1] + (box.y - own[1]) * size)
         shade.set_alpha(round(255 * dark * level))
-        out.blit(shade, (x + round(fall[0]), y + round(fall[1])))
+        out.blit(shade, (x + round(fall[0] * self.z), y + round(fall[1] * self.z)))
         if level < 1:
             piece = piece.copy()
             piece.set_alpha(round(255 * level))
@@ -356,7 +363,7 @@ class Landing:
 
     def at(self, ms):
         """The title `ms` after it began to come together."""
-        i = max(0, min(self.steps, round(ms / LANDING_STEP)))
+        i = max(0, min(self.steps, round(ms / self.step)))
         if i not in self.made:
             self.made[i] = self._make(i / self.steps)
         return self.made[i]
@@ -367,23 +374,24 @@ class Landing:
         u = 9 * f * f * (3 - 2 * f)
         v = max(0.0, (t - 0.36) / 0.64)               # then the letters, slowing down
         far = (1 - v) ** 3
-        x1, x2, y1, y2 = (4 * n for n in _between(self.SHADOW, u))
+        px = 4 * self.z                               # a pixel of 320x200
+        x1, x2, y1, y2 = (px * n for n in _between(self.SHADOW, u))
         shade = pygame.transform.smoothscale(self.dark["letters"], (round(x2 - x1), round(y2 - y1)))
         shade.set_alpha(224)
         out.blit(shade, (x1, y1))
         size = _between(self.STAR, u)
         q = max(size, .25)
-        c, e = tuple(4 * n for n in self.CENTRE), tuple(4 * n for n in self.EMBLEM)
-        self._lay(out, "star", size, c, (4 * (168 + 7.9 * size), 4 * (85 - 6.7 * size)), (-13 * q, 15 * q), .8)
+        c, e = tuple(px * n for n in self.CENTRE), tuple(px * n for n in self.EMBLEM)
+        self._lay(out, "star", size, c, (px * (168 + 7.9 * size), px * (85 - 6.7 * size)), (-13 * q, 15 * q), .8)
         level = _between(self.SWORD, u)
         if level:
             self._lay(out, "sword", 1, (0, 0), (0, 0), (-5, 8), .45, level)
         x, y, size = _between(self.HAMMER, u)
-        self._lay(out, "hammer", size, e, (4 * x, 4 * y), (-5, 6), .6)
+        self._lay(out, "hammer", size, e, (px * x, px * y), (-5, 6), .6)
         if v:
             mid = self.parts["letters"][1].center
             self._lay(out, "letters", 1 + self.NEAR * far, mid,
-                      (mid[0] + self.FROM[0] * far, mid[1] + self.FROM[1] * far),
+                      (mid[0] + self.FROM[0] * far * self.z, mid[1] + self.FROM[1] * far * self.z),
                       (-8 - 60 * far, 13 + 90 * far), .35)
         if t > 0.86:                                  # into the finished picture
             end = self.end.copy()
@@ -452,7 +460,7 @@ class Sharp:
             land = self._land()
             yield False
             for i in range(land.steps + 1):
-                land.at(i * LANDING_STEP)
+                land.at(i * land.step)
                 yield False
 
     def _land(self):

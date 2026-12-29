@@ -1,5 +1,15 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 0.2.8:
+- **Phones:** a page on how to play at the first start (also in the settings, on computers too), and a lighter opening animation in Redrawn. Replies no longer run into the line of text at the bottom.
+- **Chapter 1, Belussov:** more replies get you into his apartment: an apology, asking who else might know, being nice, or knocking again. Insults and threats still shut the door.
+- **Chapter 1, the club:** the text points out the punk once you have paid your way in. If you miss the cocaine deal altogether, it goes ahead without you, and Verto no longer complains of cocaine that you never touched.
+- **Chapter 1, portraits:** Verto's portrait shows when he speaks (Enhanced and Redrawn), and a portrait goes away when somebody else shouts through the door.
+- **Chapter 4, Greenberg:** his questions stay open until you have asked them all.
+- **Chapter 4, the gallery:** the letter-opener tells you what the statue still waits for, and the hint names every step. In Redrawn, the sword in the statue is a sword, and the painting's frame is clean.
+- **Chapter 4, Conspiracy:** the words of your father's vision, which were only in a film, are there as text.
+- **Redrawn, people:** Tsibulenko looks like his portrait, Ryumin has lost his extra hands, and Savinkov blinks cleanly.
+
 New in 0.2.7:
 - **Redrawn, rooms:** 27 rooms that looked too clean are worn and used: water stains, scuffs, chipped paint. Most of all the hospital of chapter 4, Kursk Street and the boat's cabins.
 - **Redrawn, people:** Savinkov has the same face and fair hair everywhere, and a better portrait in his red shirt. Golitsin's guard looks like his portrait.

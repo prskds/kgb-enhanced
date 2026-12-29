@@ -846,6 +846,43 @@ class Machine:
         self.play(p, level + 1, level)
         return None
 
+    def _conv_items(self, p, end):
+        """The items between p and end of a conversation, as (level, address, kind, n)."""
+        d, level = self.data, 0
+        while p < end:
+            b = d[p]
+            if b & 0xC0 == 0xC0:
+                if not b & 0x20:
+                    level = b & 0xF
+                p += 1
+                continue
+            level += (-1 if b & 0x80 else 0) + (1 if b & 0x40 else 0)
+            yield level, p, (b >> 4) & 3, ((b & 0xF) << 8) | d[p + 1]
+            p += 2
+
+    def conv_say(self, rec, phrase):
+        """What play() needs to go on from where phrase is said in a numbered conversation:
+        (address, its level, the level before it)."""
+        p, end = self._w(rec + 0x10), self._w(rec + 0x12)
+        while p < end and self._w(p) & 0x7FF:
+            nxt = p + (self._w(p) & 0x7FF)
+            for level, at, kind, n in self._conv_items(p + 2, nxt):
+                if (kind, n) == (0, phrase):
+                    b = self.data[at]                     # play() takes its step up or down itself
+                    return at, level, level + (1 if b & 0x80 else 0) - (1 if b & 0x40 else 0)
+            p = nxt
+        return None
+
+    def topic_asked(self, rec, phrase):
+        """Count the topic with this phrase as asked, as if the player had picked it."""
+        p, end = self._w(rec + 6), self._w(rec + 0x10)
+        while p < end and self._w(p) & 0x7FF:
+            nxt = p + (self._w(p) & 0x7FF)
+            first = next(self._conv_items(p + 2, nxt), None)
+            if first and first[2:] == (1, phrase) and self.data[p + 1] & 0x30 != 0x30:
+                self.data[p + 1] += 0x10
+            p = nxt
+
     def play(self, p, cl, ch):
         """Play conversation items from p (@0x253b) until the level drops below cl; replies at
         level cl are offered as choices. Returns True if a script it called took over."""

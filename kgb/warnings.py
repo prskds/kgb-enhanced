@@ -117,6 +117,7 @@ RECORDER = 29                           # the micro-cassette recorder, in the of
 GOLITSIN_OFFICE = 49
 SISTER = 1                              # Golitsin's sister
 COCAINE, VERTO, TRASHCAN, TOILET = 6, 58, 65, 33
+DEAL_DONE = 0x1E                   # cur + this, low nibble: the punk has brought it (L439e)
 CLIPBOARD, BAR_OFFICE = 36, 34          # the clipboard, in the bar office's left cupboard
 BEDROOM, BEDROOM_DOLLARS = 41, 104      # the bedroom, and its container holding the 60 dollars
 FOUND_MONEY = 3                         # the item that is money found, before it is taken
@@ -199,8 +200,10 @@ def _sister_gone(vm):
 def _cocaine_unflushed(vm):
     """The cocaine (item 6) is still in the world: carried, lying in a room (the trash can
     included), or taken by the gang (owner Verto: the twin found it, or it was recovered from
-    you). Flushing the toilet takes it out of the game (room 0, nobody's); before the punk's
-    visit it is nowhere either, and there is nothing to warn about."""
+    you). Flushing the toilet takes it out of the game (room 0, nobody's). Before the punk's
+    visit it is nowhere either, but he comes without you too, and Verto will have it."""
+    if not vm.data[vm.cur + DEAL_DONE] & 0xF:
+        return True
     owner = vm.field(3, COCAINE, V.ITEM_OWNER)
     return owner in (V.CARRIED, VERTO) or (not owner and vm.field(3, COCAINE, V.ITEM_ROOM) != 0)
 

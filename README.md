@@ -1,6 +1,6 @@
 # kgb-enhanced
 
-**A clean-room Python port with upscaled graphics, which supports a classic mode.**
+**A clean-room Python port with upscaled or fully redrawn graphics, and a classic mode.**
 
 It plays **KGB**, the 1992 adventure game by Cryo Interactive, and **Conspiracy**, its later CD release,
 from your own copy of the game. Both have all four chapters. You play Captain Rukov, newly transferred to
@@ -15,10 +15,12 @@ You choose how it looks, at any whole-number size your screen holds (960x600 and
 
 - **Classic** is the game as it played in 1992: the original pictures and text, pixel for pixel, only
   larger.
-- **Enhanced** keeps the same game with upscaled graphics: every picture redrawn at four times the
+- **Enhanced** keeps the same game with upscaled graphics: every picture enlarged to four times the
   detail, sharper and cleaner, the text drawn at your screen's resolution, and smooth transitions
   between rooms, portraits and people coming and going.
-- **Redrawn** has the pictures drawn anew, with the originals as the guide, in all four chapters.
+- **Redrawn** has everything Enhanced has, with the pictures drawn anew in a graphic-novel style, the
+  originals as the guide: every room, person, portrait and object in all four chapters, the opening
+  too. The letters have clean edges, and people cast a soft shadow on the floor.
 
 All three are in the one download, and you can switch between them in the settings (or with Ctrl+G) at any time.
 
@@ -31,23 +33,23 @@ a MIDI device. The very first start asks which you want; all of it can be change
 > obtained copy of KGB or Conspiracy. All rights to the game, its story, artwork, music and text belong
 > to their owners.
 
-Each picture shows the same moment twice: **Classic** on the left, **Enhanced** on the right. On a big
-screen, Enhanced also draws its text, menus and icons smaller, so they cover less of the picture.
+The pictures show the same moment twice: **Classic** on the left, **Redrawn** on the right. On a big
+screen, Enhanced and Redrawn also draw their text, menus and icons smaller, so they cover less of the picture.
 
 ![The title and credits](docs/images/title.png)
 The title, with the credits over it
 
 ![Chapter opening](docs/images/opening.png)
-The chapter opening, typed sentence and all
+The chapter opening, with its typed sentence
 
 ![Talking to Belov](docs/images/conversation.png)
 Rukov's first day at Department P: choosing what to say to Belov
 
-![The landing](docs/images/landing.png)
-A landing in a building on Kursk street
-
 ![Travelling](docs/images/travel.png)
 Travelling across Moscow
+
+![The three looks](docs/images/landing.png)
+All three looks: Classic, Enhanced and Redrawn, on a landing in a building on Kursk Street
 
 ## How to play
 
@@ -61,8 +63,8 @@ the three releases works: Conspiracy (CD), KGB on floppy disks, or the KGB beta.
 2. Copy your game's folder into that `KGB` folder, under any name.
 3. Start `KGB.exe`.
 
-The first start asks how the game should look and sound: choose **Enhanced** for the upscaled graphics or
-**Classic** for the game as it was in 1992. To change it later, open the settings (the button at the bottom
+The first start asks how the game should look and sound: choose **Enhanced** for the upscaled graphics,
+**Redrawn** for the pictures drawn anew, or **Classic** for the game as it was in 1992. To change it later, open the settings (the button at the bottom
 left) > Graphics.
 
 If you have the older version with its separate redrawn-pictures download, you only need this one now.
@@ -78,29 +80,31 @@ For 64-bit phones with Android 7 or later; new, and not played through yet. It i
 
 Tap to click, hold for a right click, drag to move the pointer (it stays above your finger) or scroll a list; the back
 button is Esc. The eye in the corner, or a tap with two fingers, lights up everything you can use for a moment, with its
-name. The eye can be turned off in the settings. On a computer, F2 does the same. Text and menus are a size bigger on phones.
+name. The eye can be turned off in the settings. On a computer, F2 does the same. A page on how to
+play comes up at the first start on a phone, and is in the settings everywhere. Text and menus are a size bigger on phones.
 
 ### From the source code (any system with Python)
 
-The repo already holds the redrawn pictures' patches, so nothing else is needed for them. See [Use](#use)
+The repo already holds the patches for Enhanced and Redrawn, so nothing else is needed for them. See [Use](#use)
 below: in short, `py -3 -m pip install -e .`, copy your game's folder into this folder, then
 `py -3 -m kgb play`.
 
 ## Status
 
-Chapter 1 has been played through to its end, and chapter 2 is being played; chapters 3 and 4 load and
-run the same way but haven't been played through yet.
+Chapters 1 to 3 have been played, and chapter 4 is being played. If something looks or behaves wrong,
+please [open an issue](https://github.com/prskds/kgb-enhanced/issues).
 
 | Area | State |
 |---|---|
 | File formats: decompression, images, palettes, sprites, fonts, room packs, dialogue | done for all three releases |
-| Chapter scripts: variables, events, the clock, conversations, choices | runs the original scripts; chapter 1 played through, chapter 2 under way |
+| Chapter scripts: variables, events, the clock, conversations, choices | runs the original scripts of all four chapters, with a few mended dead ends |
 | Rooms, characters coming and going, door wipes, travel and chapter openings | done, timed against recordings of the original |
 | Verb pointer and right-click verb square | done |
 | Panel: settings menu (save, load, restart, quit), map, inventory screen, hourglass | done; saves use the port's own format |
 | Rewind button | done, plus the port's own "Continue from here" |
 | Shadows and dark rooms (the rooms' shade tables) | done, with the game's own darkening tables |
 | Sharper pictures (Enhanced) | every chapter: rooms, characters in each talking frame, portraits, full-screen pictures, inventory objects, the panel |
+| Pictures drawn anew (Redrawn) | every chapter: the same pictures as Enhanced, the opening's logos and title too |
 | Music | Settings menu > Music > Sound: **Enhanced**, the default (the AdLib tunes, emulated: the game's driver and an OPL2 model, in the game's jukebox order; mixed in stereo with each voice in its own place and doubled by a second chip tuned slightly sharp), **Original** (the same tunes as the card played them, in mono), **MIDI** (the game's four MT-32 tunes sent to a MIDI device: a real MT-32 or an emulator's MIDI driver such as Munt gets them as they are, any other synth such as Windows' own gets them mapped to General MIDI sounds; not in the beta), or **Off** |
 | Sound effects | none found in KGB: its files and program only play music (Conspiracy's own program not checked) |
 | Conspiracy's full-motion video (`.BGF`) | out of scope |
@@ -149,14 +153,14 @@ a key skips to the next part; Esc skips all of it.
 inventory, hourglass (let time pass) and the clock, with Rewind under it.
 
 Keys: I or Tab inventory, W wait, H hint, Backspace rewind, Esc back (twice to quit), F1 shows the
-clickable zones, Ctrl+G switches between the graphics modes. Ctrl+R starts and stops a recording of the picture and the music, saved as an MP4
+clickable zones, F2 lights up everything you can use, Ctrl+G switches between the graphics modes. Ctrl+R starts and stops a recording of the picture and the music, saved as an MP4
 in `recordings/` (needs `ffmpeg.exe` in an `ffmpeg/` folder or on the PATH; MIDI music is not
 recorded). For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts that chapter.
 
 **Settings:** save, load and delete (any number of saves, each with a picture of the room), Game settings
 (warnings, hints, release), Graphics (window or full screen; size from 960x600 up to what your screen
-holds, or Automatic: the largest for Enhanced, 960x600 for Classic; ratio: widescreen, the
-default, stretched to fill the screen, or normal; Classic or Enhanced; black or textured background), music, backtrack (when
+holds, or Automatic: the largest for Enhanced and Redrawn, 960x600 for Classic; ratio: widescreen, the
+default, stretched to fill the screen, or normal; Classic, Enhanced or Redrawn; black or textured background), music, backtrack (when
 the game offers it), restart the chapter, a new game, quit. They are kept in `saves/options.json`.
 
 **The port's own additions**, each optional:
@@ -169,7 +173,8 @@ the game offers it), restart the chapter, a new game, quit. They are kept in `sa
   the port can also play on from an earlier moment, undoing what came after (`kgb/rewind.py`).
 - **Sharper pictures** (Enhanced): rooms, characters, portraits and full-screen pictures at four times
   the detail. The repo holds no pictures, only patches in `remaster/` (the difference from the original,
-  filed under its fingerprint), useless without your own copy. The tools that make them, and how to
+  filed under its fingerprint), useless without your own copy. Redrawn's are in `redrawn/`, made the
+  same way. The tools that make Enhanced's, and how to
   change a picture, are in [`tools/remaster`](tools/remaster/README.md).
 
 ## Tools
@@ -202,12 +207,17 @@ py -3 -m unittest discover -s tests -v
 - `kgb/vm.py`: the chapter script interpreter
 - `kgb/state.py`: chapter state from the script (starting room, room names, doors)
 - `kgb/engine.py`, `kgb/display.py`: the game (pygame)
+- `kgb/smooth.py`: the smooth transitions; `kgb/title.py`: the logos, the title and the credits
+- `kgb/remaster.py`: Enhanced's and Redrawn's pictures, put together from their patches
+- `kgb/adlib.py`, `kgb/mt32.py`, `kgb/music.py`: the music
+- `kgb/phone.py`: touch and the folder picker on Android
 - `kgb/viewer.py`, `kgb/__main__.py`: the data viewer and the command line
 - `docs/FORMATS.md`: everything learned about the file formats and the original program's behaviour
 - `tools/`: development aids for studying the original program (`unlzexe.py` unpacks it, `disasm.py`
   disassembles it into `build/`, which is kept out of version control and must not be shared)
 - `tools/release/`: the Windows build, and what the Android build is made from
-- `tools/remaster/`: the redraw behind the redrawn pictures; `remaster/`: its patches
+- `tools/remaster/`: the tools behind Enhanced's pictures; `remaster/`: their patches
+- `redrawn/`: the patches of Redrawn's pictures
 
 ## License
 

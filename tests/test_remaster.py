@@ -123,7 +123,7 @@ class Patches(unittest.TestCase):
             def __init__(self, v):
                 self.v = v
 
-            def front(self, surf, room=None, chapter=None):
+            def front(self, surf, room=None, chapter=None, x=None):
                 return None
 
             def __bool__(self):
@@ -156,7 +156,7 @@ class Patches(unittest.TestCase):
         from kgb.engine import SLOT, Engine
 
         class Green:
-            def front(self, surf, room=None, chapter=None):
+            def front(self, surf, room=None, chapter=None, x=None):
                 return None
 
             def __bool__(self):

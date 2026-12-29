@@ -87,6 +87,7 @@ DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "black", "graph
                    "warnings": True,    # the port's one-time nudges (kgb/warnings.py)
                    "hints": True,       # the port's hints (kgb/hints.py): settings menu and H key
                    "eye": False,        # a button that lights up what can be used (phones)
+                   "taught": False,     # the first start's page on how to play (phones) was shown
                    "welcomed": False}   # the first start's choice (look, music, help) is made
                                          # "enhanced" (stereo, doubled) or "original", or "mt32"
                                          # (shown as MIDI: the MT-32 tunes to a MIDI device)
@@ -158,6 +159,20 @@ STREETS = 12                       # chapter 1: rooms 1-12 are Kursk Street and 
 MICROPHONE = 28                     # chapter 2's microphone, and the lines that break it (L5bb9)
 MIC_BROKEN = (2796, 2798)
 RITA, RITA_ASKS = 60, 2914          # chapter 1: Rita in the cell, "My name's Rita. Who are you?"
+# Chapter 1: Belussov on the landing. The replies that get you further with him now (see
+# _belussov_relents), what he says to them, and his answers that tell his openings apart.
+BELUSSOV, LANDING, INSULTED = 52, 24, 5
+ANYONE_WHO_KNOWS, ANY_CRIMINALS, BIG_MOUTH, BE_NICE, SOMETHING_TO_CHECK = 2424, 2410, 2437, 2415, 2398
+NOT_THE_MILITIA, NOT_ALL_NIGHT = 2417, 2374
+FAMILY_MAN, COME_IN, LEANS_ON_RYUMIN, LEFORTOVO_TOPIC = 2430, 2434, 2416, 2490
+RYUMIN_NAMED = 363                 # his script + this: he has pointed you to Ryumin (L6131)
+# Chapter 1: the cocaine the youth leaves for the twins in the club's toilet, whether he has been
+# there (cur + this, low nibble: L439e), and the line as you wake up in Verto's cell.
+COCAINE, VERTO, DEAL_DONE, WAKES_IN_CELL = 6, 58, 0x1E, 2884
+CLUB, PUNK, DEAL_NEAR, SHOWN_OUT = 35, 15, 0x1D, 0x20  # the club's main room; cur + 0x1D, low nibble: he goes in
+# ten minutes; cur + 0x20, high nibble: the manager wants you gone
+PUNK_WAITS = ("The young punk keeps glancing from the clock to the toilet door. He is waiting for something. It may "
+              "pay to stay in here and keep an eye on him.")
 CAMERA, WAREHOUSE = 26, 28        # chapter 2: the camera, and the street outside the warehouse
 CAR, GARAGE = 53, 24              # the smugglers' car, where it is parked (chapter 2)
 WAREHOUSE_KEYPAD, WAREHOUSE_BUZZER = 134, 135
@@ -201,6 +216,15 @@ GARAGE_WATCHED = ("You linger in the street outside Department 7, keeping an eye
 # The numbers of the script's events that bring his voice back.
 TSIBULENKO, LABORATORY, GREEN_ROOM, GREEN_ROOM_DOOR = 5, 29, 7, 87
 DOOR_SLAMS, VOICE_AGAIN, VOICE_EVENTS = 759, 10, (9, 10, 11)
+# Chapter 4: in the dark of Tsibulenko's cabinet Rukov's dead father speaks to him.
+FATHER, CABINET, FATHER_SPEAKS, VISION_OVER = 25, 32, 919, 920
+# Chapter 4, the back of the gallery: what the letter-opener in the statue still waits for (the
+# original only says that nothing came of it; see _statue_waits).
+STATUE, SWORD, LETTER_OPENER, PAINTING_LAMPS = 130, 7, 9, 152
+SWORD_IN_THE_WAY = "The martyr has only one wound, and the sword is still in it."
+LAMPS_STILL_ON = ("The letter-opener fits the wound, but nothing gives. All the while the lamps above the "
+                  "painting keep up a faint electric hum.")
+GREENBERG = 40                      # chapter 4: the American in the bookseller's cellar
 CONTACT, PARK_BENCH, PARK_GATE = 5, 20, 21      # chapter 2: the man Romeo meets, in Ladoga Park
 CONTACT_ARRIVES = "A surly-looking man in a leather jacket walks past you into the park, and sits down on the bench."
 CONTACT_LEAVES = "Romeo's contact enters the subway"
@@ -423,6 +447,8 @@ class Engine(Hooks):
         self.vm.carry = self.carry                    # kept across chapters, like KGBPRG [0x8b7]
         self.vm.data[self.vm.cur + V.CARRY] = self.carry.get(chapter, 0)   # start_chapter @0x16ad
         self.messages, self.menu_parent, self._travel = [], None, []
+        self._punk_told = False   # see _punk_waits
+        self.teach = False        # the page on how to play is asked for
         self.talk_with = None     # the character whose topics stay offered while you talk
         self.menu = None          # the engine's own menu: (header, [(text, has_children, action)])
         self.held = None          # inventory item in hand (the cursor)
@@ -889,6 +915,7 @@ class Engine(Hooks):
             if not self.vm.fire_events():
                 break
         self._contact_arrives()
+        self._punk_waits()
         self._witnessed()
         self._end_sentence()
         self._observe()
@@ -923,6 +950,18 @@ class Engine(Hooks):
                 self.name(V.CHR, CONTACT) != "the surly man":
             return
         self._piece(CONTACT_ARRIVES, False, 0)
+
+    def _punk_waits(self):
+        """The port's own (chapter 1): ten minutes after you first enter the club the punk goes to
+        the toilet with the cocaine, and only while you are there (event 28); nothing told you to
+        stay. A line points him out, once the manager has let you be."""
+        vm = self.vm
+        if self.chapter != 1 or self._punk_told or vm.room != CLUB or vm.choices() or \
+                not vm.cur_byte(DEAL_NEAR) & 0xF or vm.cur_byte(SHOWN_OUT) >> 4:
+            return
+        self._punk_told = True
+        if not vm.cur_byte(DEAL_DONE) & 0xF and vm.field(1, PUNK, V.CHR_ROOM) == CLUB:
+            self._piece(PUNK_WAITS, False, 0)
 
     def _witnessed(self):
         """The port's own (chapter 1, Kursk Street): a passerby who sees a body in the street
@@ -1154,6 +1193,7 @@ class Engine(Hooks):
         self.carry = dict(state.get("carry_engine", {}))
         self.load_chapter(state["chapter"])
         self.vm.data[:] = state["data"]
+        self._punk_told = bool(self.vm.cur_byte(DEAL_NEAR) & 0xF)
         self._park_car()
         self._undress_body()
         self.vm.carrying = state.get("carrying", 0)
@@ -1237,6 +1277,8 @@ class Engine(Hooks):
             return
         self._chapkin_seen(phrase)
         self._hours_passed()
+        self._father_speaks(phrase)
+        self._deal_without_you(phrase)
         phrase = self._savinkov_comes(phrase)
         own = self.warnings.instead(phrase, self.options["warnings"]) or self._guard_line(phrase) or \
             self._contact_leaves(phrase) or self._boat_line(phrase)
@@ -1244,6 +1286,66 @@ class Engine(Hooks):
         then = self.warnings.after(phrase) if self.options["warnings"] else None
         if then:
             self._piece(then, False, 0)
+
+    def _belussov_relents(self, entry):
+        """The port's own (chapter 1): one sentence alone got you into Belussov's apartment, and
+        any other answer shut you out of it for good. More of the replies the game has lead there
+        now. An apology, or asking him for a name (also when he comes to the door again), makes him
+        ask why you pick on a family man, and then he can be flattered as before; being nice about
+        Lefortovo gets you asked in at once, where he names Ryumin. Insults and threats don't help.
+        Returns True if it has answered the reply `entry`."""
+        vm = self.vm
+        d, rec, p = vm.data, vm.conv_rec, vm._w(entry + 4)
+        if self.chapter != 1 or vm.room != LANDING or vm.talking != BELUSSOV or rec is None or \
+                not p or not d[entry + 1] & 0x40:
+            return False
+        reply = (d[p - 2] & 0xF) << 8 | d[p - 1]
+        q = p
+        while d[q] & 0xC0 == 0xC0:
+            q += 1
+        answer = (d[q] & 0xF) << 8 | d[q + 1]             # what he would say to it
+        insulted = d[vm.record(1, BELUSSOV) + 2] & 0xF <= INSULTED
+        if reply == BE_NICE:
+            at = vm.conv_say(rec, COME_IN)
+        elif not insulted and (reply in (ANYONE_WHO_KNOWS, BIG_MOUTH) or
+                               (reply, answer) in ((ANY_CRIMINALS, NOT_THE_MILITIA),
+                                                   (SOMETHING_TO_CHECK, NOT_ALL_NIGHT))):
+            at = vm.conv_say(rec, FAMILY_MAN)
+        else:
+            return False
+        if at is None:
+            return False
+        vm.reset_choices()
+        vm.mark_said(0xC000 | reply)
+        self.reply(reply)
+        vm.play(*at)
+        if reply == BE_NICE:
+            vm.mark_said(0xC000 | LEANS_ON_RYUMIN)
+            self.say(LEANS_ON_RYUMIN, BELUSSOV)
+            vm.run(vm._w(rec + 2) + RYUMIN_NAMED)
+            vm.topic_asked(rec, LEFORTOVO_TOPIC)          # he has said it all: not asked twice
+        return True
+
+    def _deal_without_you(self, phrase):
+        """The port's own (chapter 1): the youth brings the cocaine to the club only while you
+        stand there, some ten minutes after you came in. If you never saw him, the script had
+        Verto say that a thief took it from the toilet, and Rita believed you were that thief.
+        Now the deal has gone through without you, as when you see it and leave the bag alone:
+        Verto has it when you wake up in his cell."""
+        vm = self.vm
+        if self.chapter != 1 or phrase != WAKES_IN_CELL or vm.data[vm.cur + DEAL_DONE] & 0xF:
+            return
+        vm.data[vm.cur + DEAL_DONE] |= 1
+        vm.data[vm.record(3, COCAINE) + V.ITEM_OWNER] = VERTO
+
+    def _father_speaks(self, phrase):
+        """Chapter 4, Conspiracy: a film (cur[0x4f] = 7, HELP.BGF) stands where KGB on floppy disks
+        has the father's words. The port plays no films, so he says them here too: they are in the
+        CD's own text, in each of its languages."""
+        vm = self.vm
+        if self.chapter == 4 and phrase == VISION_OVER and vm.room == CABINET and not vm.said(FATHER_SPEAKS):
+            vm.mark_said(0xC000 | FATHER_SPEAKS)
+            self._piece(self.text.get(FATHER_SPEAKS), False, FATHER)
 
     def _savinkov_comes(self, phrase):
         """The port's own (chapter 3): Savinkov looks for Obukov in the cabin (events 21 and 22,
@@ -1272,6 +1374,21 @@ class Engine(Hooks):
         if self.chapter == 2 and self.vm.room == PARK_GATE and self.text.get(phrase).startswith(CONTACT_LEAVES):
             return CONTACT_COMES_OUT
         return None
+
+    def _statue_waits(self, verb, kind, n, held):
+        """The port's own (chapter 4): the letter-opener opens the secret door once the sword is
+        out of the statue and the paintings' lamps are off (@0x4570). Says what is missing."""
+        if self.chapter != 4 or (verb, kind, n, held) != (V.USE_ON, V.LINK, STATUE, LETTER_OPENER):
+            return False
+        vm = self.vm
+        if vm.field(3, SWORD, V.ITEM_LINK) == STATUE:
+            line = SWORD_IN_THE_WAY
+        elif vm.field(4, PAINTING_LAMPS, 0) & 0x08:       # (they are on)
+            line = LAMPS_STILL_ON
+        else:
+            return False
+        self._piece(line, False, 0)
+        return True
 
     def _boat_line(self, phrase):
         """The port's own (chapter 3): the line about the dark decks says what that is good for.
@@ -1728,7 +1845,8 @@ class Engine(Hooks):
         lit = self.vm.cur_byte(MATCH_BURNING) & 1
         if verb == V.USE and (kind, n) == (V.LINK, HOTEL_BED) and self._tired():
             self.verb_mode = None                     # you wake to the smart pointer, not still to USE
-        self.vm.act(verb, kind, n, held)
+        if not (held and self._statue_waits(verb, kind, n, held)):
+            self.vm.act(verb, kind, n, held)
         if kind == V.CHR:
             self._rita_asks(n)
         if self.mode == "inventory" and not lit and self.vm.cur_byte(MATCH_BURNING) & 1:
@@ -2201,7 +2319,13 @@ class Engine(Hooks):
                  ("Folder\t" + self._rel(self.game.root), False, self._game_settings_menu)]
         if ANDROID:
             items.insert(2, ("Eye button\t" + ("On" if o["eye"] else "Off"), True, self._eye_menu))
+        items.append(("How to play", False, self._how_to_play))
         self.menu = ("Game settings", items)
+
+    def _how_to_play(self):
+        """The page on the controls: the window's loop shows it until a click or a key."""
+        self.menu = None
+        self.teach = True
 
     def _warnings_menu(self):
         """The port's one-time nudges before something that would lose the game for good."""
@@ -2495,7 +2619,9 @@ class Engine(Hooks):
         # The reply chosen is not shown again (as in the original): only the answer follows.
         self.choice_scroll = 0
         room, here, asked = self.vm.room, self._present(), self.talk_with
-        self.vm.choose(entry)
+        heading, meets = self.menu_parent, self.vm.talking
+        if not self._belussov_relents(entry):
+            self.vm.choose(entry)
         self._voice_returns()
         self._settle()
         # The port's own: the script ends the talk with the injected Chapkin after each answer.
@@ -2503,6 +2629,14 @@ class Engine(Hooks):
         if asked == CHAPKIN and self._injected() and not self.vm.choices() and \
                 (self.vm.room, self._present()) == (room, here):
             self.do(V.TALK, V.CHR, CHAPKIN)
+        # So too Greenberg in chapter 4: his questions stay until you leave them or run out.
+        if self.chapter == 4 and GREENBERG in (asked, meets) and not self.vm.choices() and \
+                (self.vm.room, self._present()) == (room, here) and self.vm.talk_menu(GREENBERG) and \
+                self.vm.choices():
+            self.talk_with = GREENBERG
+            headings = [e for e, _, _, kids in self.vm.choices() if kids]
+            if heading in headings or len(headings) == 1:
+                self.menu_parent = heading if heading in headings else headings[0]
 
     # ---- layout of the overlays, in 320x200 coordinates ----
     def hiding(self):
@@ -2552,9 +2686,12 @@ class Engine(Hooks):
         if who not in here:
             return None
         others = [c for c in here if c != who and not self.vm.field(1, c, 1) & 0xF0]
-        if others and not n & 0x80:
+        name = names[(n & 0x7F) - 1]
+        # The port's own: Verto always has the twins, Rita or the American beside him, so that
+        # the original never showed the portrait it has of him. (Classic graphics: as it was.)
+        if others and not n & 0x80 and not (name == "VERT" and enhanced(self.options)):
             return None
-        return names[(n & 0x7F) - 1]
+        return name
 
     def speaker_zone(self, who, scene=None):
         """The zone of the speaker as they stand in the scene (as @0x4997 finds it)."""
@@ -2637,6 +2774,9 @@ class Engine(Hooks):
         x = (SCREEN_W - w) // 2
         h = shown * CHOICE_ROW_H
         y = 128 - h // 2
+        if self.options.get("graphics") != "classic":  # the original's five rows reach into the strip with
+            # the line of text under the view: they stay above it (at the size they are drawn)
+            y -= max(0, math.ceil(y + h / 2 + h / 2 * min(1, self.menu_ratio) - VIEW_H))
         if header:                                    # the menu and its title bar, in the view
             y = max(MENU_HEADER_H + 4, (VIEW_H - h + MENU_HEADER_H) // 2)
         out, row, k = [], 0, self.choice_scroll
@@ -3291,10 +3431,13 @@ def play_opening(eng, display, window, present_image, ctrl_r=None):
         if img is None:
             return True
         took = pygame.time.get_ticks() - now
-        if took > 60:                                 # it had to be made first: nothing is skipped
+        kind, start, length = opening.part(t)[:3]
+        # It had to be made first: nothing is skipped. (Not so on a slow phone while the title
+        # comes together: a second would last many.)
+        if took > (200 if ANDROID and kind == "frame" else 60):
             t0 += took
-        if opening.part(t)[0] == "logo":              # a still picture: time to make another
-            next(making, None)
+        if kind == "logo" or kind == "hnm" and start + length - t > 300:
+            next(making, None)                        # a still picture: time to make another
         if eng.jukebox:
             eng.jukebox.update()
         present_image(window, img)
@@ -3361,7 +3504,7 @@ def welcome_choice(eng, display, window, present_image, view, ctrl_r=None):
         clock.tick(60)
 
 
-def beta_notice(eng, display, window, present_image, view, ctrl_r=None):
+def beta_notice(eng, display, window, present_image, view, ctrl_r=None, screen=None):
     """The port's own, at each start with the beta: it only holds chapters 1 to 3. A click or
     a key goes on. False if the window was closed."""
     import pygame
@@ -3380,10 +3523,16 @@ def beta_notice(eng, display, window, present_image, view, ctrl_r=None):
             eng.jukebox.update()
         k = view[0]
         display.hires_k = k
-        img = display.beta_screen(eng)
+        img = (screen or display.beta_screen)(eng)
         present_image(window, img, lambda w: display.draw_hires(w, k, view[1], view[2])
                       if display.hires_k >= 2 else None)
         clock.tick(60)
+
+
+def how_to_play(eng, display, window, present_image, view, ctrl_r=None):
+    """The port's own: a page on the controls, at the first start on a phone and from the
+    settings. A click or a key goes on. False if the window was closed."""
+    return beta_notice(eng, display, window, present_image, view, ctrl_r, display.how_to_screen)
 
 
 def chapter_cheat(key, c_held, chapters):
@@ -3621,6 +3770,15 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                 eng.jukebox.close()
             pygame.quit()
             return 0
+    if ANDROID and not eng.options["taught"]:         # once, on a phone: the touch controls
+        if not how_to_play(eng, display, window, present_image, view, toggle_recording):
+            finish_recordings()
+            if eng.jukebox:
+                eng.jukebox.close()
+            pygame.quit()
+            return 0
+        eng.options["taught"] = True
+        save_options(eng.options)
     if eng.game.edition == BETA:                      # every start: what the beta holds
         if not beta_notice(eng, display, window, present_image, view, toggle_recording):
             finish_recordings()
@@ -3701,6 +3859,11 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
         if ANDROID:
             from .phone import pointing
             eng.point_out = pointing()
+        if eng.teach:                                 # settings > How to play
+            eng.teach = False
+            if not how_to_play(eng, display, window, present_image, view, toggle_recording):
+                running = False
+                break
         if eng.finished:                              # Quit, from the menu or the script (255)
             running = False
             fade[0] = (pygame.time.get_ticks(), False)

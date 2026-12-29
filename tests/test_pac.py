@@ -1431,7 +1431,9 @@ class Conversations(unittest.TestCase):
         from kgb.warnings import CONDITIONS
         eng = self.engine()
         unflushed, found = CONDITIONS["cocaine-unflushed"], CONDITIONS["cocaine-found"]
-        self.assertFalse(unflushed(eng.vm) or found(eng.vm))     # not there yet
+        self.assertTrue(unflushed(eng.vm))                       # not there yet: he comes without you
+        self.assertFalse(found(eng.vm))
+        eng.vm.data[eng.vm.cur + 0x1E] |= 1                      # the deal has been done
         self._cocaine(eng, 33, 65)                               # in the trash can
         self.assertTrue(unflushed(eng.vm))
         self.assertFalse(found(eng.vm))
@@ -1450,6 +1452,119 @@ class Conversations(unittest.TestCase):
         self.assertEqual(eng.messages[-1],
                          "It would be irresponsible to leave drugs where anyone can find them!")
         self.assertEqual(eng.vm.room, 33)
+
+    def test_the_deal_goes_through_without_you(self):
+        """Verto has his cocaine in the cell unless you saw the deal and took it."""
+        from kgb import vm as V
+        for seen, owner in ((False, 58), (True, 0)):
+            eng = self.engine()
+            if seen:
+                eng.vm.data[eng.vm.cur + 0x1E] |= 1              # ... and it was flushed away
+            eng.say(2884, 0)
+            self.assertEqual(eng.vm.field(3, 6, V.ITEM_OWNER), owner)
+
+    def test_the_punk_is_pointed_out(self):
+        """In the club for the first time: once, when the manager is paid; not when he throws you
+        out, nor when the deal starts at once ("I'm Buyer 2")."""
+        from kgb import engine as E, vm as V
+        joke = ("barman downstairs", "contribute to club")
+        for copy, replies, lines in [(c, r, n) for c in (CSP, DSK, GAME) if c for r, n in (
+                (joke + ("some money:", "60"), 1), (joke + ("can't pay",), 0), (("Buyer 2",), 0))]:
+            eng = E.Engine(copy, 1, 36)
+            eng.options["warnings"] = False
+            vm = eng.vm
+            vm.data[vm.record(3, 2) + 14] = 250              # dollars
+            eng.enter(36)                                    # (the floppy starts in Vovlov's office)
+            if copy is DSK:                                  # he has had his codename
+                vm.data[vm.cur + 0x3D] = 1                   # the question, and his answer
+                vm.data[vm.cur + 0x43] = vm.field(4, 1, 6)
+                vm.data[vm.cur + 0x25] &= 0xF0
+            vm.data[vm.cur + 0x47] = vm.field(4, vm.data[vm.cur + 0x31], 6)    # (his codename)
+            for slot in vm._sched_slots():
+                vm.data[slot] = 0
+
+            def told():
+                text = " ".join(str(m) for m in eng.messages)
+                eng.messages.clear()
+                return text.count("glancing from the clock")
+            eng.enter(36)
+            eng.messages.clear()
+            eng.go_through(next(z.link for z in eng.room.zones if z.link is not None
+                                and eng.state.through(z.link, 36) == E.CLUB))
+            self.assertEqual((eng.vm.room, told()), (E.CLUB, 0))      # the manager is asking
+            for reply in replies:
+                entry, _, kids = next(c for c in eng.choice_list()[1] if reply in c[1])
+                eng.choose(entry, kids)
+            self.assertEqual((eng.vm.room, told()), (E.CLUB, lines))
+            eng.do(V.INSPECT, V.CHR, E.PUNK)
+            self.assertEqual(told(), 0)
+
+    def test_verto_has_his_portrait(self):
+        from kgb import vm as V
+        for look, name in (("redrawn", "VERT"), ("enhanced", "VERT"), ("classic", None)):
+            eng = self.engine()
+            eng.options["graphics"] = look
+            for who in (55, 56, 58):                             # with the twins
+                eng.vm.data[eng.vm.record(1, who) + V.CHR_ROOM] = 32
+            eng.enter(32)
+            self.assertEqual(eng.portrait_of(58), name)
+
+    def test_a_shout_at_the_door_shows_the_room(self):
+        from kgb.display import Display
+        eng = self.engine()
+        d = Display(eng.game, animate=False)
+        eng.enter(32)
+        d._key = (59, 32, "GREE")
+        eng.vm.talking = 59
+        for speaker, stays in ((0, True), (58, False)):
+            eng.messages.clear()
+            eng._piece("Just do what I say, mother!", False, speaker)
+            self.assertEqual(bool(d._still_talking(eng)), stays)
+
+    def _belussov(self, knows=False):
+        """At Belussov's door; `knows`: Klara has told about Lefortovo."""
+        from kgb import vm as V
+        eng = self.engine()
+        eng.options["warnings"] = False
+        eng.enter(24)
+        c = eng.vm.cur
+        eng.vm.data[c + 53:c + 57] = bytes((1, 17, 0, 0))
+        for p in eng.vm._sched_slots():
+            eng.vm.data[p] = 0
+        if knows:
+            eng.vm._set_bit(c + 3, 6, 1)
+        return eng, V
+
+    def _answers(self, eng, V, *replies):
+        door = next(z.link for z in eng.room.zones
+                    if z.link is not None and eng.state.through(z.link, 24) == 27)
+        while not eng.vm.choices():
+            eng.do(V.KNOCK, V.LINK, door)
+            eng.messages.clear()
+        for reply in replies:
+            entry = next(e for e, off, _, _ in eng.vm.choices() if reply in eng._choice_text(off))
+            eng.choose(entry, False)
+        return eng.vm.room
+
+    def test_more_ways_into_belussovs_apartment(self):
+        flatter, check = "a mature opinion", "something I want to check"
+        inside, landing = 27, 24
+        eng, V = self._belussov()
+        self.assertEqual(self._answers(eng, V, "private detective", "the grammar", "big mouth", flatter), inside)
+        for first in ("called Hollywood", "Buyer 2"):            # he went in: knock again
+            eng, V = self._belussov()
+            self.assertEqual(self._answers(eng, V, first), landing)
+            then = (check,) if first != "Buyer 2" else (check, "called Hollywood", "who might know")
+            self.assertEqual(self._answers(eng, V, *then, flatter), inside)
+        eng, V = self._belussov(knows=True)
+        self.assertEqual(self._answers(eng, V, "Lefortovo", "Too late", "be nice"), inside)
+        self.assertTrue(eng.vm.data[eng.vm.cur + 3] & 0x10)      # he has named Ryumin there
+        eng, V = self._belussov(knows=True)
+        self.assertEqual(self._answers(eng, V, "Lefortovo", "Too late", "Start talking"), landing)
+        eng, V = self._belussov()                                # insulted, he stays that way
+        self._answers(eng, V, "private detective", "the grammar", "Guilty")
+        self._answers(eng, V, check)
+        self.assertFalse(any(flatter in eng._choice_text(off) for _, off, _, _ in eng.vm.choices()))
 
     def test_warnings_list(self):
         from kgb.warnings import WARNINGS, describe
@@ -3355,6 +3470,69 @@ class FourthCollaborator(unittest.TestCase):
                     eng.messages.clear()
                     eng.go_through(self.street_door(eng, 30, LEAVE))     # now the cab is offered
                     self.assertIn("You hail a cab.", [t for _, t, _ in eng.choice_list()[1]])
+
+    def test_the_letter_opener_in_the_statue(self):
+        """It says what is still missing; then the painting slides aside."""
+        from kgb import engine as E, vm as V
+        for copy in (CSP, DSK):
+            if not copy:
+                continue
+            eng = E.Engine(copy, 4)
+            vm = eng.vm
+            for who in (22, 23):                             # the two women have gone
+                vm.data[vm.record(1, who) + V.CHR_ROOM] = 0
+            eng.enter(26)
+            r = vm.record(3, E.LETTER_OPENER)
+            vm.data[r + V.ITEM_LINK], vm.data[r + V.ITEM_OWNER] = 0, V.CARRIED
+
+            def use():
+                eng.messages.clear()
+                eng.held = E.LETTER_OPENER
+                eng.do(V.USE_ON, V.LINK, E.STATUE)
+                return " ".join(str(m) for m in eng.messages)
+            self.assertIn("only one wound", use())
+            vm.take(E.SWORD, E.STATUE)
+            self.assertIn(E.SWORD, vm.inventory())
+            self.assertIn("lamps", use())
+            eng.enter(25)
+            eng.do(V.USE, V.LINK, E.PAINTING_LAMPS)
+            eng.enter(26)
+            self.assertIn("plunges into the martyr", use())
+            self.assertEqual(vm.characters_in(26)[36], 780)
+
+    def test_greenberg_goes_on_answering(self):
+        """His questions stay open until they run out."""
+        from kgb import vm as V
+        from kgb.engine import Engine
+        eng = Engine(CSP, 4)
+        eng.enter(eng.vm.field(1, 40, V.CHR_ROOM))
+        eng.messages.clear()
+        eng.do(V.TALK, V.CHR, 40)
+        asked = 0
+        while eng.choice_list()[1]:
+            entry, _, kids = eng.choice_list()[1][0]
+            eng.choose(entry, kids)
+            asked += not kids
+            eng.messages.clear()
+        self.assertEqual(asked, 9)
+
+    def test_the_dead_father_speaks_in_the_cabinet(self):
+        """On the CD a film stood there: his words are said instead, once, and before Rukov steps back."""
+        for eng in self.games():
+            eng.vm.move(5, 0)                         # (Tsibulenko keeps you from his equipment)
+            for visit in (1, 2):
+                eng.enter(29)
+                eng.messages.clear()
+                eng.go_through(self.street_door(eng, 29, 32))
+                said = [str(m) for m in eng.messages]
+                father = [i for i, x in enumerate(said) if x.startswith("Maks, my son.")]
+                over = [i for i, x in enumerate(said) if "vision of your dead father" in x]
+                self.assertEqual((len(father), len(over)), (1, 1) if visit == 1 else (0, 0), said)
+                if visit == 1:
+                    self.assertTrue(said[0].startswith("You close the door"), said)
+                    self.assertLess(father[0], over[0])
+                    self.assertTrue(any("bathed in Heaven's light" in x for x in said), said)
+                self.assertEqual(eng.vm.room, 29)
 
     def test_the_voice_in_the_green_room_always_returns(self):
         from kgb import vm as V
