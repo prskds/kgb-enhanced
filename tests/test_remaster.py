@@ -709,14 +709,64 @@ class ClosingCredits(unittest.TestCase):
                 self.assertIn(pair, cast)
             for name, right in (("VOVL", False), ("VANY", True)):         # he stands by the right edge
                 start = next(p[0] for p in e.pages if p[3] == name)
-                shot = e.frame(start + e.fade + 1)
+                shot = e.frame(start + e.fade + 1, 0)                 # (before any picture behind it)
                 self.assertEqual(shot.get_size(), (320 * k, 200 * k))
                 sides = [sum(1 for x in range(a * k, b * k, 2 * k) for y in range(90 * k, 145 * k, 2 * k)
                              if sum(shot.get_at((x, y))[:3]) > 60) for a, b in ((0, 100), (220, 320))]
                 self.assertEqual(sides[1] > sides[0], right, (k, name, sides))
-                self.assertEqual(pygame.transform.average_color(e.frame(start))[:3], (0, 0, 0))
+                if k == 1:
+                    self.assertEqual(pygame.transform.average_color(e.frame(start))[:3], (0, 0, 0))
             self.assertEqual(e.next_page(0), e.pages[1][0])
             self.assertEqual(e.next_page(e.length - 1), e.length)
+
+    def test_pictures_pass_slowly_behind_the_text(self):
+        """Black under the first page, then the pictures, each going over into the next; dark
+        enough for the letters; all black at the end. The original's look keeps its black."""
+        from kgb.display import Display
+        from kgb.title import Ending
+        light = lambda img: pygame.transform.average_color(img.subsurface((0, 0, 960, 60)))[:3]
+        e = Ending(CSP, Display(CSP), self.names, 3, 3)
+        self.assertEqual(len(e.back.names), 7)
+        t, seen, was = 0, [], None
+        while t < e.length:
+            now = light(e.frame(t, t))
+            if t < e.pages[1][0]:
+                self.assertEqual(now, (0, 0, 0))
+            if was:
+                self.assertLess(max(abs(a - b) for a, b in zip(now, was)), 14, t)      # never a jump
+            self.assertLess(max(now), 100)
+            if e.back.at not in seen:
+                seen.append(e.back.at)
+            was, t = now, t + 100
+        self.assertEqual(seen, [-1, 0, 1, 2, 3, 4, 5, 6])
+        self.assertEqual(light(e.frame(e.length - 1, t)), (0, 0, 0))
+        self.assertIsNone(Ending(CSP, Display(CSP), self.names).back)
+
+    def test_the_last_choices_stand_on_black(self):
+        from kgb.display import Display
+        from kgb.engine import Engine
+        for look in ("classic", "redrawn"):
+            eng = Engine(CSP, 4)
+            eng.options["graphics"] = look
+            eng.messages.clear(), eng.tail_effects.clear(), eng._effects.clear()
+            eng.choice_list = lambda: (None, [(1, "Restart game.", False), (2, "Quit", False)])
+            d = Display(CSP)
+            d.hires_k = 4 if look == "redrawn" else 0
+            self.assertFalse(eng.on_black())
+            eng.won = True
+            self.assertTrue(eng.on_black())
+            shot = d.compose(eng, (5, 195))
+            x, y, w, h = eng.choice_box()[:4]
+            self.assertTrue(abs(y + h / 2 - 100) <= 1)
+            self.assertGreater(sum(shot.get_at((x + 3, y + h // 2))[:3]), 200)
+            shot.fill((0, 0, 0), (x - 8, y - 8, w + 16, h + 16))
+            shot.fill((0, 0, 0), (0, 180, 24, 20))                 # the pointer
+            self.assertEqual(pygame.mask.from_threshold(shot, (0, 0, 0), (1, 1, 1)).count(), 64000)
+            self.assertFalse(d._underlays)
+            self.assertTrue(eng.click(20, 190))                    # the panel is not there
+            self.assertIsNone(eng.menu)
+            eng.load_chapter(4)
+            self.assertFalse(eng.won)
 
     def test_they_play_with_the_title_tune(self):
         from kgb.display import Display

@@ -1,5 +1,10 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 1.0.0:
+- **The closing credits (Enhanced and Redrawn):** the pictures of the chapters and journeys pass slowly behind the text, starting from black. Classic keeps the original's black.
+- **After the credits:** the last menu stands on a black screen, not in the room where the game was won.
+- **Chapter 4 (Redrawn):** when you shoot Vovlov he has a new picture: he clutches his chest, his eyes open, until his last words are out, and only then lies dead.
+
 New in 0.2.10:
 - **The end of the game:** once Protopopov has spoken, the picture fades out and the closing credits play, as in the original: "The End", the makers, then the cast with their portraits. The title's tune plays with them. A click goes on to the next page, Esc skips the rest. Until now the port just stopped there.
 - **Chapter 4:** shoot Vovlov before he has got his own gun back, and the text no longer says that he drops it.
@@ -71,4 +76,4 @@ Since the test version 0.2.0b1: the people of chapter 1 and of chapter 3's boat 
 
 **Android:** put your unzipped game folder on the phone, open the `.apk` there and allow the install (Android warns because it isn't from the Play Store). The first start takes up to a minute to unpack the pictures; then choose the game's folder, which is copied into the app. The app needs about 500 MB plus your game. If you have a version before 0.2.3, uninstall it first, which removes its saved games; later versions update in place.
 
-The Android version is new: it has been started on a simulated phone, but not played through on a real one. Reports are welcome.
+The Android version is new: it has been played in part on a real phone, but not all the way through. Reports are welcome.

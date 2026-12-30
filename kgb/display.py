@@ -808,6 +808,7 @@ class Display(Smooth):
         """[(expected 1x, redraw 4x, (x, y), dark, which pixels, expected 1x when lit)]: the room
         (with the shadows its characters cast), then each character in drawing order, each
         showing only where nothing in front of it is drawn."""
+        from .engine import WOUNDED
         from .pac import _shown, darken, draw_part, shade_tables
         from .remaster import people_parts, sprite_surface
         pack, R = eng.pack, eng.pack.room(room)
@@ -863,6 +864,8 @@ class Display(Smooth):
             where = {}
             if self.__dict__.get("_look_new"):        # drawn for this room
                 where = {"room": room, "chapter": eng.chapter}
+                if any(s & WOUNDED and s & 0x3FF == p.sprite_word & 0x3FF for s in here.values()):
+                    where = {"room": "wound"}
             big = self._patches().hires(tile, **where) if tile is not None else None
             if big is None:
                 continue
@@ -2174,6 +2177,9 @@ class Display(Smooth):
                 self._take_rect(out, eng, eff, now - eff.start)
         elif self._zoom:
             out = self.zoom(eng, now - self._zoom["start"])
+        elif eng.on_black():                          # the game is won: only the menu
+            whole = True
+            self._frame = out = pygame.Surface((SCREEN_W, SCREEN_H))
         else:
             # The inventory's items wait for the screen where they are drawn smaller (not
             # behind a portrait, which covers the screen).
@@ -2209,7 +2215,7 @@ class Display(Smooth):
         if not eff and not self._zoom and not eng.messages:
             self.choices(out, eng, mouse)             # the panel covers the status line
             self.found_box(out, eng, mouse=mouse)
-        r = eng.button_at(*mouse) if mouse is not None and not eff else None
+        r = eng.button_at(*mouse) if mouse is not None and not eff and not whole else None
         if r:
             pygame.draw.rect(out, BUTTON_RED, (r[0], r[1], r[2] - r[0] + 1, r[3] - r[1] + 1), 1)
         if mouse is not None:
@@ -2815,6 +2821,7 @@ class Display(Smooth):
             y += big.h
 
     def message(self, surf, eng, msg):
+        from .engine import WOUNDED
         who, big = getattr(msg, "speaker", 0), self.speech_font(msg, 190, VIEW_H - 48)
         if who == 0:                                  # narration: red, around y 51
             lines = big.wrap(msg, 200)
@@ -2851,6 +2858,9 @@ class Display(Smooth):
         cx = max(x1 + SPEECH_MARGIN + half, min(x2 - SPEECH_MARGIN - half, cx))
         h = max(78, math.ceil(len(lines) * big.h) + 40)
         y = max(4, 60 - h // 2)
+        here = msg.scene[1] if getattr(msg, "scene", None) else {}
+        if here.get(who, 0) & WOUNDED:                # Vovlov, shot: his face stays free
+            y = max(4, min(y, 90 - h))
         self._shade(surf, (x1, y, x2 - x1, h))
         self._lines(surf, lines, cx, y + (h - math.ceil(len(lines) * big.h)) // 2, WHITE)
 

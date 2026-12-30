@@ -231,6 +231,10 @@ OPENER_HERS = "That is mine, if you don't mind! The exhibits are on the walls. M
 # Chapter 4, the end: Vovlov on the floor, Savinkov's pistol in your hand. A minute later Vovlov
 # "recovers his own gun"; shot before that, he has none to drop.
 PISTOL, VOVLOV, VOVLOV_DOWN = 10, 16, 1283
+# Redrawn has a picture the original lacks: shot, Vovlov clutches his chest, his eyes open, until his
+# last words are out. It is his picture 933 (propped up, with his gun) with this bit set.
+WOUNDED = 0x1000
+VOVLOV_WOUNDED = 933 | WOUNDED
 VOVLOV_ARMED, VOVLOV_DIES, DROPS_HIS_GUN = 1285, 1287, "Vovlov drops his gun and "
 THE_END = 240                       # next_chapter: the closing credits (KGBPRG @0x3fa9)
 GREENBERG = 40                      # chapter 4: the American in the bookseller's cellar
@@ -420,6 +424,8 @@ class Engine(Hooks):
         self.carry = {}           # chapter -> the byte the previous chapter handed it
         self.finished = False     # the script asked to quit (next_chapter 255)
         self.ending = False       # the game is won: the closing credits are due (next_chapter 240)
+        self._dying = None        # Vovlov's last words: "line", the one about his wound, then "words"
+        self.won = False          # they are over: the last choices stand on a black screen
         self.jukebox = None       # kgb.music.Music when the game runs with sound
         self.options = load_options()     # the port's settings (graphics), kept between runs
         self.options_changed = False      # the window must be made again (run() does it)
@@ -444,7 +450,7 @@ class Engine(Hooks):
         if chapter not in self.game.chapter_numbers():
             raise ValueError("%s has no chapter %d (it has %s)" % (
                 self.game.edition, chapter, ", ".join(map(str, self.game.chapter_numbers()))))
-        self.chapter = chapter
+        self.chapter, self.won, self._dying = chapter, False, None
         self.pack = Pack(self.game.read("CHAP%d.PAC" % chapter))
         self.lang = self.game.default_lang(chapter)
         self.state = self.game.chapter_state(chapter, self.lang)
@@ -553,6 +559,7 @@ class Engine(Hooks):
         hide = {z.character[1] for z in zones if z.character}
         show = set()
         for c, spr in here.items():
+            spr &= 0x3FF                              # (without WOUNDED)
             if not spr:                               # no picture: not drawn (@0x45c7: the garage door,
                 continue                              # chapter 2, is closed while its "character" has none)
             mine = [z.character[1] for z in zones if z.character and z.character[0] == c]
@@ -612,6 +619,8 @@ class Engine(Hooks):
         effects: someone appeared, someone left (also: left with the player), another room."""
         room = self.vm.room
         here = dict(self.vm.characters_in(room)) if 1 <= room <= self.pack.room_count else {}
+        if self._dying and VOVLOV in here:
+            here[VOVLOV] = VOVLOV_WOUNDED
         now_in = lambda r, who: self._scene(r, dict(who))   # (with the light as it is now)
         seen, self._seen = self._seen, now_in(room, here)
         was = getattr(self, "_rooms", {})            # where everyone was: the door they came by
@@ -634,7 +643,7 @@ class Engine(Hooks):
                 # dissolves into the new one, as someone arriving does. The original does it
                 # whenever a character's picture is set to another (@0x3ac8, sub_458b).
                 a, b = now_in(room, now), now_in(room, {**now, c: here[c]})
-                if self.screen_for(a) != self.screen_for(b):
+                if (now[c] | here[c]) & WOUNDED or self.screen_for(a) != self.screen_for(b):
                     self._effects.append(Effect("swap", a, c, to=b))
                 now[c] = here[c]
         elif 1 <= old <= self.pack.room_count:
@@ -1388,7 +1397,11 @@ class Engine(Hooks):
     def _vovlov_dies(self, phrase):
         """The port's own (chapter 4): the one line for his death has him drop his gun, also while
         it still lies out of his reach. Then the line goes without it."""
-        if self.chapter != 4 or phrase != VOVLOV_DIES or self.vm.said(VOVLOV_ARMED):
+        if self.chapter != 4 or phrase != VOVLOV_DIES:
+            return None
+        if self.options.get("graphics") == "redrawn":
+            self._dying = "line"
+        if self.vm.said(VOVLOV_ARMED):
             return None
         line = self.text.get(phrase)
         return "Vovlov " + line[len(DROPS_HIS_GUN):] if line.startswith(DROPS_HIS_GUN) else None
@@ -1519,12 +1532,16 @@ class Engine(Hooks):
         self._sentence, self._sentence_who = "", 0
 
     def _add(self, m):
+        if self._dying == "words" and m.speaker != VOVLOV:
+            self._dying = None                        # "As Vovlov dies, …"
         m.scene = self._observe()
         if m.speaker > 0 and m.scene:                 # as the original decides it: now
             m.portrait = self.portrait_of(m.speaker, m.scene)
         m.effects, self._effects = self._effects, []
         if self.tail_effects and not self.messages:   # not played yet: they come first
             m.effects[:0], self.tail_effects = self.tail_effects, []
+        if self._dying == "line":
+            self._dying = "words"
         self.messages.append(m)
         self._new_lines.append(m)
 
@@ -2757,6 +2774,10 @@ class Engine(Hooks):
                 cur = trial
         return lines + [cur] if cur else lines or [""]
 
+    def on_black(self):
+        """After the closing credits: only the menu shows, on black, not the room it was won in."""
+        return bool(self.won and not self.messages and self.rewind is None and self.choice_box())
+
     def choice_box(self):
         """(x, y, w, h, header, [(entry, lines, kids, rect)]) or None: the beige reply panel, laid
         out like @0x2740: each reply is its text width + 12 (at most 284; a longer one wraps
@@ -2794,7 +2815,7 @@ class Engine(Hooks):
         w = widest + 30
         x = (SCREEN_W - w) // 2
         h = shown * CHOICE_ROW_H
-        y = 128 - h // 2
+        y = (SCREEN_H // 2 if self.won else 128) - h // 2
         if self.options.get("graphics") != "classic":  # the original's five rows reach into the strip with
             # the line of text under the view: they stay above it (at the size they are drawn)
             y -= max(0, math.ceil(y + h / 2 + h / 2 * min(1, self.menu_ratio) - VIEW_H))
@@ -2964,6 +2985,7 @@ class Engine(Hooks):
         if eye and eye[0] <= x < eye[2] and eye[1] <= y < eye[3]:
             self.reveal()
             return True
+        blank = self.on_black()
         x, y = self.menu_point(x, y)
         back = self.choice_back()
         if back:
@@ -2986,6 +3008,8 @@ class Engine(Hooks):
                     box[1] - MENU_HEADER_H <= y < box[1] + box[3]:
                 return True           # on its title bar or between rows: nothing
             self.menu, self._menu_stack = None, []
+            return True
+        if blank:                     # nothing else is there to be clicked
             return True
         box = self.choice_box()
         if box:
@@ -3502,18 +3526,20 @@ def play_ending(eng, display, window, present_image, last=None, ctrl_r=None):
                 continue
             if ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN) and fading is None:
                 esc = ev.type == pygame.KEYDOWN and getattr(ev, "key", None) == pygame.K_ESCAPE
-                fading = (ending.frame(now - t0), now, ending.length if esc else ending.next_page(now - t0))
+                fading = (now - t0, now, ending.length if esc else ending.next_page(now - t0))
         if fading:
-            img, start, to = fading
+            t, start, to = fading
             left = 1 - (now - start) / SKIP_FADE_MS
-            if left > 0:
-                img = _dim(img, left)
+            if left > 0:                              # the page goes; at the end all of it
+                img = ending.frame(t, now, 1.0 if to >= ending.length else left)
+                if to >= ending.length:
+                    img = _dim(img, left)
             else:
                 t0, fading = now - to, None
         if not fading:
             if now - t0 >= ending.length:
                 return True
-            img = ending.frame(now - t0)
+            img = ending.frame(now - t0, now)
             t0 += max(0, pygame.time.get_ticks() - now - 30)      # it had to be made: nothing is lost
         if eng.jukebox:
             eng.jukebox.update()
@@ -3948,6 +3974,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
             if not play_ending(eng, display, window, present_image, last, toggle_recording):
                 running = False
                 break
+            eng.won = True
             display._key = display._fade = None       # (the last speaker's face does not come back)
             fade[0], shown[0] = (pygame.time.get_ticks(), True), None
         if eng.finished:                              # Quit, from the menu or the script (255)

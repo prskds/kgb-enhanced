@@ -533,11 +533,63 @@ class Sharp:
         return out
 
 
+class Backdrop:
+    """The port's own, behind the closing credits (Enhanced, Redrawn): the pictures of the chapters
+    and of the travels, darkened, each going slowly over into the next. It keeps its own time: a
+    click takes the text to the next page, not the picture."""
+    PICTURES = ("PLACROUG", "MOSC128", "MOSCOU1", "TRAIN", "LENIN128", "MERPETER", "TABANG")
+    LEVEL = 0.36                                      # the brightest snow stays well below the letters
+    FADE_MS, STEPS = 4000, 90
+
+    def __init__(self, display, k, patches, stay):
+        self.display, self.k, self.patches, self.stay = display, k, patches, stay
+        self.names = [n for n in self.PICTURES if display.game.has(n + ".SCR")]
+        self.at, self.since, self.next = -1, None, None    # the picture shown (-1: black), since when
+        self.now, self._mix = None, None
+
+    def make_ready(self):
+        """The next picture, made while nothing on the screen moves."""
+        if self.next is None and self.names:
+            pic, _ = self.display.picture(self.names[(self.at + 1) % len(self.names)])
+            hi = self.patches.hires(pic) if self.patches else None
+            size = (320 * self.k, 200 * self.k)
+            img = pygame.transform.smoothscale((hi or pic).convert(24), size)
+            v = round(255 * self.LEVEL)
+            img.fill((v, v, v), special_flags=pygame.BLEND_RGB_MULT)
+            self.next = img.convert()
+
+    def moving(self, now):
+        return self.since is not None and now >= self.since
+
+    def frame(self, now):
+        """The picture at `now` (ms on any clock), None for black."""
+        if self.since is None or now < self.since or not self.names:
+            return self.now
+        self.make_ready()
+        step = int((now - self.since) * self.STEPS / self.FADE_MS)
+        if step >= self.STEPS:
+            self.now, self.next, self._mix = self.next, None, None
+            self.at, self.since = self.at + 1, now + self.stay
+            return self.now
+        if self._mix is None or self._mix[0] != step:
+            out = self._mix[1] if self._mix else self.next.copy()
+            if self.now is None:
+                out.fill((0, 0, 0))
+            else:
+                out.blit(self.now, (0, 0))
+            self.next.set_alpha(round(255 * step / self.STEPS))
+            out.blit(self.next, (0, 0))
+            self.next.set_alpha(None)
+            self._mix = step, out
+        return self._mix[1]
+
+
 class Ending:
     """The closing credits, GENEZ.SQX in the POLCG.SQX font, once the game is won (KGBPRG @0x3fa9,
     sub_7850): on black, each page 5 steps in, held, 5 steps out, then black for 50 ticks. The cast
     has its portraits: `# T n` is the n-th of `names`, the chapters' lists one after the other.
-    With k > 1 (Enhanced, Redrawn) they stand on the bottom of the screen, and fade evenly."""
+    With k > 1 (Enhanced, Redrawn) they stand on the bottom of the screen, and fade evenly, over
+    pictures of the game (Backdrop), which come up after the first page."""
     DOWN, TEXT_DOWN = 51, 25                          # portraits and text, lower than there
     FADE_MS = 350
 
@@ -545,7 +597,7 @@ class Ending:
         self.game, self.display, self.names = game, display, names
         self.k, self.px, self.patches = k, px, patches
         self.pages, self.length = [], 0.0             # (start ms, held ms, lines, portrait's file)
-        self._made, self._shapes = (None, None), {}
+        self._made, self._coming, self._shapes = (None, None), (None, None), {}
         if not all(game.has(n) for n in ("GENEZ.SQX", "POLCG.SQX", "KGB.SEK")):
             return
         self.font = credit_font(game)
@@ -554,13 +606,18 @@ class Ending:
         for lines, ticks, who in cast_pages(decompress_a(game.read("GENEZ.SQX"), 2)[0].decode("latin1")):
             self.pages.append((self.length, ms(ticks), lines, names[who - 1] if 0 < who <= len(names) else None))
             self.length += 2 * self.fade + ms(ticks) + ms(BLACK_TICKS)
+        self.back = None
+        if k > 1 and len(self.pages) > 1:
+            stay = (self.length - self.pages[1][0]) / len(Backdrop.PICTURES) - Backdrop.FADE_MS
+            self.back = Backdrop(display, k, patches, max(4000, stay))
 
     def next_page(self, t):
         """When the page after the one at t ms begins; the end after the last."""
         return next((p[0] for p in self.pages if p[0] > t), self.length)
 
-    def frame(self, t):
-        """The picture at t ms, at k times."""
+    def frame(self, t, now=None, left=1.0):
+        """The picture at t ms, at k times. `now`: the time for what is behind the text (as t if
+        it is not given); `left`: how much of the page is left as a click takes it away."""
         n = max((i for i, p in enumerate(self.pages) if p[0] <= t), default=0)
         start, held = self.pages[n][:2]
         t -= start
@@ -569,12 +626,36 @@ class Ending:
         if self.k == 1:                               # in steps, as there
             level = math.ceil(level * FADE_STEPS) / FADE_STEPS
         if self._made[0] != n:
-            self._made = n, self._page(*self.pages[n][2:])
-        return self._made[1] if level == 1 else _dim(self._made[1], level)
+            self._made = self._coming if self._coming[0] == n else (n, self._page(*self.pages[n][2:]))
+        page = self._made[1]
+        if self.k == 1:
+            level *= left
+            return page if level == 1 else _dim(page, level)
+        now, back = t + start if now is None else now, None
+        if self.back:
+            if n and self.back.since is None:
+                self.back.since = now
+            if level == left == 1 and not self.back.moving(now):    # nothing moves: what comes next is made
+                if self.back.next is None:
+                    self.back.make_ready()
+                elif self._coming[0] != n + 1 < len(self.pages):
+                    self._coming = n + 1, self._page(*self.pages[n + 1][2:])
+            back = self.back.frame(now)
+        out = pygame.Surface((320 * self.k, 200 * self.k)) if back is None else back.copy()
+        if n == len(self.pages) - 1:                  # with the last page all goes out
+            if t > self.fade and level < 1:
+                out = _dim(out, level)
+            if left < 1:
+                out = _dim(out, left)
+        layer, at = page
+        layer.set_alpha(round(255 * level * left))
+        out.blit(layer, at)
+        return out
 
     def _page(self, lines, name):
         k, px = self.k, self.px
-        out = pygame.Surface((320 * k, 200 * k), depth=24)
+        out = pygame.Surface((320 * k, 200 * k), depth=24) if k == 1 else \
+            pygame.Surface((320 * k, 200 * k), pygame.SRCALPHA)
         pic = self.display.portrait(name) if name else None
         if pic is not None:
             hi = self.patches.hires(pic.face, room="c4") if self.patches else None
@@ -596,7 +677,10 @@ class Ending:
             layer = pygame.transform.scale(one.subsurface(box), (box.w * px, box.h * px))
         x, y = box.x + box.w / 2, box.y + box.h / 2 + (self.TEXT_DOWN if k > 1 else 0)
         out.blit(layer, (round(x * k - layer.get_width() / 2), round(y * k - layer.get_height() / 2)))
-        return out
+        if k == 1:
+            return out
+        box = out.get_bounding_rect()                 # (only what there is: it is laid on in every frame)
+        return out.subsurface(box).copy(), box.topleft
 
 
 # ---- the port's own: the credits' letters with clean outlines (Redrawn) ----

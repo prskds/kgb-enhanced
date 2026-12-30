@@ -3492,6 +3492,43 @@ class FourthCollaborator(unittest.TestCase):
                     self.assertEqual([m.speaker for m in eng.messages], [0, E.MANAGERESS])
                     self.assertEqual(vm.field(3, E.LETTER_OPENER, V.ITEM_LINK), E.HER_DESK)
 
+    def test_vovlov_clutches_his_chest_before_he_dies(self):
+        """Redrawn: from the shot to his last word he is the wounded picture, then the dead one;
+        he dissolves into each. The other looks keep the original's pictures."""
+        import struct
+        import kgb.engine as E
+        import kgb.vm as V
+        for look in ("redrawn", "enhanced", "classic"):
+            for armed in (False, True):
+                for eng in self.games():
+                    with self.subTest(game=eng.game.root, look=look, armed=armed):
+                        eng.options["graphics"] = look
+                        vm = eng.vm
+                        eng.enter(27)
+                        him = vm.record(1, E.VOVLOV)
+                        vm.data[him + V.CHR_ROOM] = 27
+                        struct.pack_into("<H", vm.data, him + V.CHR_SPRITE, 933 if armed else 932)
+                        vm.data[vm.record(3, E.PISTOL) + V.ITEM_OWNER] = V.CARRIED
+                        vm.mark_said(0xC000 | E.VOVLOV_DOWN)
+                        if armed:
+                            vm.mark_said(0xC000 | E.VOVLOV_ARMED)
+                        eng._observe()
+                        eng.messages, eng._effects, eng.tail_effects = [], [], []
+                        eng.held = E.PISTOL
+                        eng.do(V.USE_ON, V.CHR, E.VOVLOV)
+                        shown = [m.scene[1].get(E.VOVLOV) for m in eng.messages]
+                        dies = next(i for i, m in enumerate(eng.messages) if "Vovlov dies" in m)
+                        self.assertGreaterEqual(dies, 2)
+                        if look == "redrawn":
+                            self.assertEqual(set(shown[:dies]), {E.VOVLOV_WOUNDED})
+                            self.assertEqual(set(shown[dies:]), {932})
+                            for i in (0, dies):
+                                self.assertIn("swap", [e.kind for e in eng.messages[i].effects])
+                        else:
+                            self.assertNotIn(E.VOVLOV_WOUNDED, shown)
+                        self.assertIsNone(eng._dying)
+                        self.assertEqual(eng.live_scene()[1].get(E.VOVLOV), 932)
+
     def test_the_pistol_is_not_offered_to_vovlov(self):
         """The end: with him down, the pointer's own verb shoots him; before, it is a gift."""
         import kgb.engine as E
