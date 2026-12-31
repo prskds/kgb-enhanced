@@ -1141,6 +1141,22 @@ class Display(Smooth):
                     if centred:
                         x, y = x - tw // 2, y - th // 2
                     pic.blit(pygame.transform.smoothscale(big, (tw * m, th * m)), (x * m, y * m))
+            item = pic and eng.slot_item()
+            if item:                                  # the thing in hand, on a phone: on top of it
+                f, x, y = item
+                big = self._patches().hires(frame_surface(f, eng.pal))
+                if big is None:
+                    pic = None
+                else:
+                    big = pygame.transform.smoothscale(big, (f.w * m, f.h * m))
+                    if eng.mode:                      # a light edge, or it is lost in the small room
+                        edge = pygame.mask.from_surface(big).to_surface(
+                            setcolor=eng.pal[BEIGE], unsetcolor=(0, 0, 0, 0))
+                        for dx in range(-m, m + 1):
+                            for dy in range(-m, m + 1):
+                                if dx * dx + dy * dy <= m * m:
+                                    pic.blit(edge, (x * m + dx, y * m + dy))
+                    pic.blit(big, (x * m, y * m))
             cache[key] = (ref, pic)
         ref, pic = cache[key]
         if pic is not None:
@@ -1632,19 +1648,65 @@ class Display(Smooth):
         self._ops.append((font, text, x, y, tuple(colour[:3]), style))
         return True
 
-    def speech_font(self, text=None, width=0, room=0):
+    def speech_font(self, px=None):
         """The letters of speech and narration: smaller than the picture's pixels at the big
-        resolutions (Enhanced; letter_px), else the game's own."""
+        resolutions (Enhanced; letter_px), bigger on a phone, else the game's own. `px`: with
+        letter pixels of so many screen pixels."""
         k = getattr(self, "hires_k", 0)
-        if not self.big.defer or speech_px(k) == k:
+        px = px or speech_px(k)
+        if not self.big.defer or px == k:
             return self.big
         fonts = self.__dict__.setdefault("_smaller", {})
-        if k not in fonts:
-            fonts[k] = SmallerFont(self.big, speech_px(k), k, lambda op: self._ops.append(op))
-        font = fonts[k]
-        if font.ratio > 1 and text is not None and len(font.wrap(text, width)) * font.h > room:
-            return self.big
-        return font
+        if (k, px) not in fonts:
+            fonts[k, px] = SmallerFont(self.big, px, k, lambda op: self._ops.append(op))
+        return fonts[k, px]
+
+    def fitted(self, msg, widths, room):
+        """(font, lines) for a line of speech, wrapped at the first of `widths` that leaves it at
+        most `room` high. On a phone, whose letters are bigger, a text too long for that (all you
+        had with you, found again in one cupboard) goes on in the next box: a tap turns to it
+        (Message.part, Engine._dismiss)."""
+        font = self.speech_font()
+        if not BIGGER or not self.big.defer:
+            return font, font.wrap(msg, widths[0])
+        k = self.hires_k
+        for px in range(speech_px(k), max(1, k // 2) - 1, -1):   # (smaller only for a word too wide)
+            font = self.speech_font(px)
+            if max(map(font.width, font.wrap(msg, widths[0]))) <= widths[0]:
+                break
+        for width in widths:
+            lines = font.wrap(msg, width)
+            if len(lines) * font.h <= room:
+                break
+        else:
+            key = (font, str(msg), widths[0], room)
+            if self.__dict__.get("_boxes_key") != key:
+                self._boxes_key, self._boxes = key, self.boxes(font, msg, widths[0], int(room // font.h))
+            lines = self._boxes[min(getattr(msg, "part", 0), len(self._boxes) - 1)]
+            msg.parts = len(self._boxes)
+        return font, lines
+
+    @staticmethod
+    def boxes(font, text, width, most):
+        """The text in boxes of at most `most` lines, about as full as each other, each ending
+        with a sentence where one ends near there, else at a comma, else between two words."""
+        out, words = [], text.split()
+        while words:
+            left = -(-len(font.wrap(" ".join(words), width)) // most)
+            if left <= 1:
+                out.append(font.wrap(" ".join(words), width))
+                break
+            aim, best = len(words) / left, None
+            for n in range(1, len(words)):
+                if len(font.wrap(" ".join(words[:n]), width)) > most:
+                    break
+                end = words[n - 1].strip("'" + '"')[-1:] or " "
+                score = abs(n - aim) / aim - (0.5 if end in ".!?" else 0.2 if end in ",;:" else 0)
+                if best is None or score <= best[0]:
+                    best = score, n
+            out.append(font.wrap(" ".join(words[:best[1]]), width))
+            words = words[best[1]:]
+        return out
 
     def hires_text(self, font, text, colour, style, k):
         """The text at k times, the letters still blocky. bold: strokes k//4 screen pixels
@@ -1720,7 +1782,7 @@ class Display(Smooth):
         ops = self.__dict__.get("_ops") or ()
         if (not self.soft or self._cursor_layer is None or self._fade or self._blend or self._outline or
                 self._dim < 1 or level < 1 or self.__dict__.get("_row_layer") or
-                any(isinstance(op[0], dict) for op in ops) or any(len(u) > 7 for u in self._underlays)):
+                any(isinstance(op[0], dict) and not (ANDROID and op[0].get("level") == 1) for op in ops) or any(len(u) > 7 for u in self._underlays)):
             return None
         return (window, k, ox, oy, frame.get_buffer().raw, tuple(self._underlays), tuple(self._shades),
                 self._glow, tuple(ops))
@@ -1765,7 +1827,7 @@ class Display(Smooth):
                 self._draw_spots(window, font["spots"], k, ox, oy, alpha * font["level"])
                 continue
             if style == "eye":
-                self._draw_eye(window, font, k, ox, oy, alpha)
+                self._draw_eye(window, font, k, ox, oy, alpha, bool(text))
                 continue
             if style == "shape":                      # (its corners are the middles of pixels)
                 size = [math.ceil((max(p[i] for p in font) + 1) * k) for i in (0, 1)]
@@ -1797,12 +1859,12 @@ class Display(Smooth):
         eye = None if busy else eng.eye_button()
         if self._cursor_layer is not None:
             if eye:
-                self._ops.append((eye, "", 0, 0, None, "eye"))
+                self._ops.append((eye, "open" if eng.eye_open else "", 0, 0, None, "eye"))
             if lit:
                 self._ops.append(({"spots": lit, "level": level}, "", 0, 0, None, "spots"))
             return
         if eye:
-            self._draw_eye(out, eye, 1, 0, 0, 255)
+            self._draw_eye(out, eye, 1, 0, 0, 255, eng.eye_open)
         if lit:
             self._draw_spots(out, lit, 1, 0, 0, 255 * level)
 
@@ -1839,11 +1901,12 @@ class Display(Smooth):
                 img.set_alpha(round(alpha))
             window.blit(img, (ox + here.x + k - m, oy + here.y + k - m))
 
-    def _draw_eye(self, window, rect, k, ox, oy, alpha):
-        """The eye: a round-cornered dark plate, half seen through, with an eye on it."""
+    def _draw_eye(self, window, rect, k, ox, oy, alpha, kept=False):
+        """The eye: a round-cornered dark plate, half seen through, with an eye on it; `kept`:
+        ringed in the colour of what is lit, while a double tap keeps it so."""
         w, h = (rect[2] - rect[0]) * k, (rect[3] - rect[1]) * k
         made = self.__dict__.setdefault("_eyes", {})
-        if (w, h) not in made:
+        if (w, h, kept) not in made:
             n = 4                                     # drawn 4 times as big, then made smooth
             big = pygame.Surface((w * n, h * n), pygame.SRCALPHA)
             big.fill(PANEL_LIGHT + (0,))
@@ -1858,8 +1921,10 @@ class Display(Smooth):
             big.blit(white, (0, 0))
             pygame.draw.circle(big, (40, 26, 22, 255), (cx, cy), h * n // 6)
             pygame.draw.circle(big, self.SPOT + (255,), (cx, cy), h * n // 6, h * n // 24)
-            made[w, h] = pygame.transform.smoothscale(big, (w, h))
-        img = made[w, h]
+            if kept:
+                pygame.draw.rect(big, self.SPOT + (255,), big.get_rect(), h * n // 12, border_radius=h * n // 4)
+            made[w, h, kept] = pygame.transform.smoothscale(big, (w, h))
+        img = made[w, h, kept]
         if alpha < 255:
             img = img.copy()
             img.set_alpha(alpha)
@@ -2039,7 +2104,7 @@ class Display(Smooth):
     HOW_TOUCH = (("Tap", "do what the pointer shows (look, talk, enter)"),
                  ("Hold", "see all you can do: open, search, use, hide..."),
                  ("Drag", "move the pointer, or scroll a list"),
-                 ("Two fingers", "light up all you can use; so does the eye"),
+                 ("The eye", "light up all you can use; tap twice: it stays"),
                  ("Back", "close a menu, or skip"))
     HOW_MOUSE = (("Left click", "do what the pointer shows (look, talk, enter)"),
                  ("Right click", "see all you can do: open, search, use, hide..."),
@@ -2048,6 +2113,7 @@ class Display(Smooth):
                  ("Esc", "close a menu, or skip"))
     HOW_PANEL = (("Wrench", "save, load, hints and settings"),
                  ("Boxes", "the map: the rooms you have been in"),
+                 ("Figure", "what you carry; what is in hand shows here") if ANDROID else
                  ("Figure", "what you carry; take it in hand to use it"),
                  ("Hourglass", "wait: people come and go by the clock"),
                  ("Arrows", "rewind to an earlier moment"))
@@ -2248,7 +2314,7 @@ class Display(Smooth):
 
     def _slot_picture(self, eng):
         from .engine import SLOT
-        key = (id(eng.pack), eng.mode, tuple(eng.vm.inventory()), eng.outfit_frame())
+        key = (id(eng.pack), eng.mode, tuple(eng.vm.inventory()), eng.outfit_frame(), eng.slot_item() and eng.held)
         if eng.mode:                                  # the room, small
             scene = eng.live_scene()
             key += (scene[0], tuple(sorted(scene[1].items())), eng.scene_dark(scene))
@@ -2467,7 +2533,9 @@ class Display(Smooth):
             out.blit(img, (x, y))
             self._title_redraw(e, out, img, x, y, 1.0, True)
         text = e.text.replace("…", "...")
-        big = self.speech_font()
+        k = self.hires_k                              # (a long one in the bigger letters of a phone
+        big = next((f for f in map(self.speech_font, range(speech_px(k), k // 2, -1))    # crossed the edge)
+                    if f.width(text) <= SCREEN_W - 4), self.big) if BIGGER else self.speech_font()
         w = big.width(text)
         x = max(0, (SCREEN_W - w) // 2 if big is self.big else (SCREEN_W - w) / 2)
         left, right = int(max(0, x - 4)), math.ceil(min(SCREEN_W - 1, x + w + 4))
@@ -2813,8 +2881,7 @@ class Display(Smooth):
         if surf is self.__dict__.get("_frame"):
             self._shades.append((tuple(rect), shade))   # the redrawn pictures get it too
 
-    def _lines(self, surf, lines, cx, y, colour):
-        big = self.speech_font()
+    def _lines(self, surf, lines, cx, y, colour, big):
         for line in lines:
             w = big.width(line)
             big.draw(surf, line, cx - (w // 2 if big is self.big else w / 2), y, colour)
@@ -2822,23 +2889,23 @@ class Display(Smooth):
 
     def message(self, surf, eng, msg):
         from .engine import WOUNDED
-        who, big = getattr(msg, "speaker", 0), self.speech_font(msg, 190, VIEW_H - 48)
+        who = getattr(msg, "speaker", 0)
         if who == 0:                                  # narration: red, around y 51
-            lines = big.wrap(msg, 200)
+            big, lines = self.fitted(msg, (200, SCREEN_W - 32), VIEW_H - 8 - 22)
             w = math.ceil(max(big.width(l) for l in lines)) + 20
             h = math.ceil(len(lines) * big.h) + 22
             x, y = (SCREEN_W - w) // 2, max(4, 51 - h // 2)
             self._shade(surf, (x, y, w, h))
-            self._lines(surf, lines, SCREEN_W // 2, y + 11, RED)
+            self._lines(surf, lines, SCREEN_W // 2, y + 11, RED, big)
             return
         name = eng.line_portrait(msg) if who > 0 else None
         pic = self.portrait(name) if name else None
         if pic:                                       # portrait left, text right, dark band
-            lines = big.wrap(msg, 200)
+            big, lines = self.fitted(msg, (200,), VIEW_H - 20 - 34)
             h = math.ceil(len(lines) * big.h) + 34       # x 105-320 from y 20 (video)
             self.portrait_screen(surf, eng, who, band=(105, 20, SCREEN_W - 105, h), name=name)
             right = 5 if self.small.clean else 0         # Redrawn: clear of the widest faces
-            self._lines(surf, lines, (105 + SCREEN_W) // 2 + right, 20 + 17, WHITE)
+            self._lines(surf, lines, (105 + SCREEN_W) // 2 + right, 20 + 17, WHITE, big)
             return
         # No portrait: a dark band from the speaker's side across the view (y 21-99 for one
         # line), the text a little away from them (measured on the video and screenshots).
@@ -2853,7 +2920,7 @@ class Display(Smooth):
             cx = (x1 + x2) // 2 - 16
         # The text stays inside the band: wrapped to its width (a speaker standing nearer the
         # middle makes it narrower than 190), and moved in from an edge it would cross.
-        lines = big.wrap(msg, min(190, x2 - x1 - 2 * SPEECH_MARGIN))
+        big, lines = self.fitted(msg, (min(190, x2 - x1 - 2 * SPEECH_MARGIN),), VIEW_H - 8 - 40)
         half = math.ceil(max(big.width(l) for l in lines)) // 2 if lines else 0
         cx = max(x1 + SPEECH_MARGIN + half, min(x2 - SPEECH_MARGIN - half, cx))
         h = max(78, math.ceil(len(lines) * big.h) + 40)
@@ -2862,7 +2929,7 @@ class Display(Smooth):
         if here.get(who, 0) & WOUNDED:                # Vovlov, shot: his face stays free
             y = max(4, min(y, 90 - h))
         self._shade(surf, (x1, y, x2 - x1, h))
-        self._lines(surf, lines, cx, y + (h - math.ceil(len(lines) * big.h)) // 2, WHITE)
+        self._lines(surf, lines, cx, y + (h - math.ceil(len(lines) * big.h)) // 2, WHITE, big)
 
     def portrait_screen(self, surf, eng, who, band=None, name=None):
         """The character's portrait over the empty room behind them (4x); with `band`, the dark
@@ -3031,7 +3098,8 @@ class Display(Smooth):
 
     def _put_icons(self, eng, pics):
         """The inventory's items, each smaller about its own middle."""
-        px = round(self.hires_k * eng.menu_ratio)
+        # (on a phone they keep their size: opening the square over them made all of them jump)
+        px = self.hires_k if BIGGER else round(self.hires_k * eng.menu_ratio)
         for f, x, y in pics:
             img = self._icon(eng, f, px)
             if img is not None:
@@ -3267,6 +3335,13 @@ class Display(Smooth):
                 big = self._pointer_clean(eng, eng.square_frame(), 0, self._pointer_px(eng),
                                           r and (r[0] - sx, r[1] - sy, r[2] - r[0], r[3] - r[1]))
             self._point(surf, img, (sx, sy), eng.square_centre(), moves=False, big=big)
+            if eng.square_item:                       # (a finger has no word to choose with)
+                return
+        if mouse[1] >= VIEW_H and eng.slot_item():    # (nor an arrow, on the item in the slot)
+            return
+        eye = eng.eye_button()
+        if ANDROID and (eng.messages or eye and eye[0] <= mouse[0] < eye[2] and eye[1] <= mouse[1] < eye[3]):
+            return                                    # (nor its word over the text being read, or the eye)
         bank, idx, shift, centred = eng.pointer(mouse)
         img = self.sprite(eng, bank, idx, shift)
         x, y = mouse

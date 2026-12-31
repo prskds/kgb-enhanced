@@ -122,6 +122,36 @@ class WhatCanBeUsed(unittest.TestCase):
         self.eng.options["eye"] = False
         self.assertIsNone(self.eng.eye_button())
 
+    def test_a_double_tap_on_the_eye_keeps_it_all_lit(self):
+        import kgb.engine as E
+        eng, d = self.eng, self.d
+        x1, y1, x2, y2 = eng.eye_button()
+        eye, clock = ((x1 + x2) // 2, (y1 + y2) // 2), [100.0]
+        ticks = mock.patch.object(E.time, "monotonic", lambda: clock[0])
+        with mock.patch.object(E, "ANDROID", True), ticks:
+            eng.click(*eye)
+            clock[0] += 5                             # two single taps
+            eng.click(*eye)
+            self.assertFalse(eng.eye_open)
+            clock[0] += 0.2
+            eng.click(*eye)
+            self.assertTrue(eng.eye_open)
+            for now in (1000, 60000):
+                d.compose(eng, (1, 1), now)
+                self.assertEqual(eng.lit(None), eng.spots())
+            here = eng.lit(None)
+            eng.messages = [E.Message("Something is said.")]
+            self.assertEqual(eng.lit(None), [])       # not over a text; back after it
+            eng.messages = []
+            self.assertEqual(eng.lit(None), here)
+            eng.goto(8)                               # and in the next room
+            eng.messages, eng._effects, eng.tail_effects, eng.menu = [], [], [], None
+            self.assertTrue(eng.lit(None))
+            self.assertNotEqual(eng.lit(None), here)
+            clock[0] += 5
+            eng.click(*eye)
+            self.assertEqual((eng.eye_open, eng.lit(None)), (False, []))
+
     def test_bigger_menus_stay_on_the_screen_and_answer_where_they_are_drawn(self):
         from kgb import display
         with mock.patch.object(display, "BIGGER", True):
@@ -154,6 +184,7 @@ class WhatCanBeUsed(unittest.TestCase):
 @unittest.skipIf(pygame is None, "pygame is not installed")
 class Screen(unittest.TestCase):
     def test_the_game_goes_on_with_the_screen_the_folder_was_chosen_on(self):
+        pygame.display.quit()                         # (another test's window)
         pygame.display.init()
         self.addCleanup(pygame.display.quit)
         with mock.patch.object(pygame.display, "get_desktop_sizes", lambda: [(1080, 2340)]), \
@@ -234,6 +265,137 @@ class MusicProcess(unittest.TestCase):
 
 
 @unittest.skipIf(pygame is None or not find_game(CONSPIRACY), "needs pygame and the Conspiracy copy")
+class LongTexts(unittest.TestCase):
+    def test_a_long_text_goes_on_in_the_next_box(self):
+        """At a phone's sizes: everything said, and a cupboard with all you had with you, keep
+        their letters and stay in their box; nothing is lost between two boxes."""
+        from kgb import display as D
+        from kgb.engine import SCREEN_W, VIEW_H, Engine, Message
+        eng = Engine(find_game(CONSPIRACY), 1)
+        things = "You find " + ", ".join("the piece of white paper" for _ in range(30)) + "."
+        said = {page.strip() for t in map(eng.text.get, range(1, 1500)) if t for page in t.splitlines()}
+        said.discard("")
+        long = sorted(said, key=len)[-40:] + [things]
+        long += sorted(said, key=lambda t: max(map(len, t.split(" "))))[-20:]     # the longest words
+        for k in (3, 4, 5, 6):
+            d = D.Display(eng.game, animate=False)
+            d.hires_k = k
+            with mock.patch.object(D, "BIGGER", True):
+                d.big.defer = True
+                for text in long:
+                    for widths, room in (((200, SCREEN_W - 32), VIEW_H - 30), ((200,), VIEW_H - 54)):
+                        msg, shown = Message(text), []
+                        while msg.part < msg.parts:
+                            font, lines = d.fitted(msg, widths, room)
+                            self.assertLessEqual(len(lines) * font.h, room, text[:40])
+                            self.assertLessEqual(max(map(font.width, lines)), widths[-1], text[:40])
+                            shown += " ".join(lines).split()
+                            msg.part += 1
+                        self.assertEqual(shown, text.replace(chr(0x2026), "...").split())
+                msg = Message(things)
+                self.assertEqual(d.fitted(msg, (200, SCREEN_W - 32), VIEW_H - 30)[0], d.speech_font())
+                self.assertGreater(msg.parts, 1)
+                eng.messages = [msg, Message("Next.")]
+                for part in range(1, msg.parts):
+                    eng._dismiss()
+                    self.assertEqual((eng.messages[0], msg.part), (msg, part))
+                eng._dismiss()
+                self.assertEqual(eng.messages, ["Next."])
+            msg = Message(things)                     # with a mouse: one box, as ever
+            self.assertEqual(d.fitted(msg, (200, 288), 119)[1], d.speech_font().wrap(things, 200))
+            self.assertEqual(msg.parts, 1)
+
+
+class Pockets(unittest.TestCase):
+    """The inventory by finger: a tap on an item asks what to do with it; what is in hand shows
+    in the panel's slot. With a mouse nothing of this changes."""
+
+    def setUp(self):
+        import kgb.engine as E
+        import kgb.vm as V
+        self.E, self.V = E, V
+        self.eng = E.Engine(find_game(CONSPIRACY), 1)
+        self.eng.enter(44)
+        self.eng.messages, self.eng._effects, self.eng.tail_effects = [], [], []
+        self.eng.mode = "inventory"
+        self.item, (x1, y1, x2, y2) = next((t[1], r) for t, r in self.eng.inventory_spots() if t[0] == V.ITEM)
+        self.at = (x1 + x2) // 2, (y1 + y2) // 2
+
+    def press(self, verb):
+        x1, x2, y1, y2 = self.E.SMALL_SQUARE_BUTTONS[self.E.SMALL_SQUARE_VERBS.index(verb)]
+        sx, sy = self.eng.square
+        self.eng.click(sx + (x1 + x2) // 2, sy + (y1 + y2) // 2)
+
+    def test_a_tap_on_an_item_opens_the_square_for_it(self):
+        eng, V = self.eng, self.V
+        with mock.patch.object(self.E, "ANDROID", True):
+            eng.click(*self.at)
+            self.assertEqual((eng.square_item, eng.held), (self.item, None))
+            with mock.patch.object(eng, "do") as do:
+                self.press(V.USE)
+                do.assert_called_once_with(V.USE, V.ITEM, self.item)
+            self.assertEqual((eng.square, eng.square_item, eng.verb_mode), (None, None, None))
+            eng.click(*self.at)
+            eng.back()                                # the phone's back button
+            self.assertIsNone(eng.square)
+            eng.click(*self.at)
+            self.press(V.TAKE)
+            self.assertEqual(eng.held, self.item)
+            self.assertIsNotNone(eng.slot_item())
+            from kgb.engine import SLOT               # on top of the slot's own picture
+            x1, y1, x2, y2 = SLOT
+            box = lambda: [bytes(eng.frame()[y * 320 + x1:y * 320 + x2]) for y in range(y1, y2)]
+            with mock.patch.object(eng, "slot_item", lambda: None):
+                usual = box()
+            now = box()
+            self.assertNotEqual(now, usual)
+            self.assertEqual([r[:8] for r in now], [r[:8] for r in usual])
+            eng.click(170, 180)                       # to the room, the item still in hand
+            self.assertEqual((eng.mode, eng.held), (None, self.item))
+            eng.click(170, 180)                       # and put away
+            self.assertIsNone(eng.held)
+            self.assertIsNone(eng.slot_item())
+
+    def test_the_square_is_on_the_screen_for_every_place(self):
+        eng = self.eng
+        f = eng.cursors[self.E.SMALL_SQUARE_FRAME]
+        for i in range(4, 40):
+            eng.vm.data[eng.vm.record(3, i) + self.V.ITEM_OWNER] = self.V.CARRIED
+        for (kind, n), _ in eng.inventory_spots():
+            if kind == self.V.ITEM:
+                eng.item_square(n)
+                (cx, cy), r = eng.square_centre(), 4 / 3
+                self.assertTrue(cx - f.w * r / 2 >= 0 and cx + f.w * r / 2 <= 320 and cy - f.h * r / 2 >= 0, n)
+
+    def test_the_red_line_says_what_a_tap_did(self):
+        eng, V = self.eng, self.V
+        eng.mode = None
+        zone = next(s for s in eng.spots() if s[0][0] == V.LINK and eng.default_verb(s[0]) == V.INSPECT)
+        at, says = zone[3][0], eng.verb_text(V.INSPECT, *zone[0])
+        for phone in (True, False):
+            with mock.patch.object(self.E, "ANDROID", phone):
+                eng.did = None
+                self.assertEqual(eng.status(at), "" if phone else says)
+                eng.click(*at)
+                self.assertTrue(eng.messages)
+                self.assertEqual(eng.status(at), says if phone else "")     # while it is read
+                eng.messages, eng.found, eng._effects, eng.tail_effects = [], None, [], []
+                self.assertEqual(eng.status(at), says)
+        with mock.patch.object(self.E, "ANDROID", True):
+            eng.did = [says, 0]                       # long ago
+            self.assertEqual(eng.status(at), "")
+            eng.hold(self.item)
+            self.assertIn(eng.name(V.ITEM, self.item, article=False), eng.status(at))
+            eng.pocket()
+            self.assertEqual(eng.status(at), eng.did[0])
+
+    def test_with_a_mouse_a_click_takes_it_in_hand(self):
+        with mock.patch.object(self.E, "ANDROID", False):
+            self.eng.click(*self.at)
+            self.assertEqual((self.eng.held, self.eng.square), (self.item, None))
+            self.assertIsNone(self.eng.slot_item())
+
+
 class HowToPlay(unittest.TestCase):
     def test_the_page_fits(self):
         from kgb import display as D

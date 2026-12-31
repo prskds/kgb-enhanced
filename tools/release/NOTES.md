@@ -1,5 +1,12 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 1.0.1 (Android; the Windows version plays as before):
+- **Texts stay in their boxes:** a long text, such as everything you find again in one cupboard, goes on in a next box (tap to turn to it), and the sentence under a chapter's title gets slightly smaller letters when it would not fit.
+- **Inventory:** tap a thing and a small menu opens above it: LOOK, USE, DESTROY, TAKE.
+- **What you hold in your hand** shows on top of the inventory box's usual picture, until you use it or put it away with a tap.
+- **The eye:** tap it twice, and what you can use stays lit up with its name, from room to room, until you tap the eye again.
+- **The red line says what your tap just did** ("Inspect the map."), and afterwards what you have in your hand.
+
 New in 1.0.0:
 - **The closing credits (Enhanced and Redrawn):** the pictures of the chapters and journeys pass slowly behind the text, starting from black. Classic keeps the original's black.
 - **After the credits:** the last menu stands on a black screen, not in the room where the game was won.

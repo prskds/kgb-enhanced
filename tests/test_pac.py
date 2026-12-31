@@ -865,7 +865,7 @@ class Conversations(unittest.TestCase):
         d = D.Display(CSP)
         boxes, texts = [], []
         d._shade = lambda surf, rect: boxes.append(rect)
-        d._lines = lambda surf, lines, cx, y, colour: texts.append((lines, cx))
+        d._lines = lambda surf, lines, cx, y, colour, font: texts.append((lines, cx))
         d.message(pygame.Surface((320, 200)), eng, eng.messages[-1])
         (x, y, w, h), (lines, cx) = boxes[0], texts[0]
         for line in lines:

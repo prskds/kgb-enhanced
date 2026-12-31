@@ -264,6 +264,8 @@ ITEMS_AT, ITEMS_DX, ITEMS_DY, ITEMS_PER_ROW = (106, 136), 30, 24, 7
 SMALL_SQUARE_FRAME = 14
 SMALL_SQUARE_BUTTONS = [(0, 30, 0, 15), (31, 61, 0, 15), (0, 30, 16, 31), (31, 61, 16, 31)]
 SMALL_SQUARE_VERBS = [0, 3, 10, 9]                 # LOOK USE DESTROY TAKE
+DOUBLE_TAP_S = 0.5                 # two taps on the eye this close together: a double tap
+DID_S = 2.5                        # on a phone: what a tap did stays in the red line this long after
 WAIT_MINUTES = 5                   # per click (the walkthrough: 4:00 -> 4:05); not traced yet
 WAIT_RATE = 450                    # the hourglass: game seconds a real second (7.5 minutes)
 
@@ -291,6 +293,7 @@ class Message(str):
     """A line to show: `speaker` 0 = narration (red, top), else the character who speaks
     (white, with their portrait or near them), YOU = the player. `scene` is what was on screen
     when it was said, `effects` what plays before it (characters coming and going, the wipe)."""
+    part, parts = 0, 1                                # the box of it shown (Display.fitted)
 
     def __new__(cls, text, speaker=0):
         s = str.__new__(cls, text)
@@ -482,6 +485,8 @@ class Engine(Hooks):
             self.map_pack = None
         self._mark_saves()
         self.square = None        # top-left of the right-click square while it is open
+        self.did = None           # on a phone: [what a tap just did, "Inspect the port.", shown until]
+        self.square_item = None   # on a phone: the item it was opened for, which its buttons act on
         try:
             self.objects = self.game.load_bank("OB%d" % chapter)
         except Exception:
@@ -1692,6 +1697,8 @@ class Engine(Hooks):
     # ---- the port's own, for fingers: what can be used here, lit up (kgb/phone.py) ----
     revealed = None      # [ms it began (set by Display), spots()] while everything is lit
     _spots_kept = None
+    eye_open = False     # on a phone: a double tap on the eye keeps it all lit, until it is tapped again
+    _eye_tapped = None   # when it was tapped last
     point_out = False    # a finger moves the pointer: what is under it is lit
 
     def in_the_open(self):
@@ -1745,10 +1752,24 @@ class Engine(Hooks):
         spots = self.spots()
         self.revealed = [None, spots] if spots else None
 
+    def tap_eye(self):
+        """Once: all lit for a moment. Twice (a phone): it stays, from room to room. Then once
+        more: off."""
+        now, last = time.monotonic(), self._eye_tapped
+        self._eye_tapped = None if self.eye_open else now
+        if self.eye_open:
+            self.eye_open = False
+        elif ANDROID and last is not None and now - last < DOUBLE_TAP_S:
+            self.eye_open = True
+        else:
+            self.reveal()
+
     def lit(self, mouse):
         """What is lit now: everything, or what the finger has the pointer on."""
         if not self.in_the_open():
             self.revealed = None
+        if self.eye_open:
+            return self.spots()
         if self.revealed:
             return self.revealed[1]
         if self.point_out and mouse and mouse[1] < VIEW_H:
@@ -1766,7 +1787,7 @@ class Engine(Hooks):
     def near(self, x, y):
         """Where a finger that came down at (x, y) meant: a finger is wide, so beside a thing
         counts as on it."""
-        if y >= VIEW_H or self.mode or self.held or self.vm.carrying or not self.in_the_open():
+        if y >= VIEW_H or self.mode == "map" or self.held or self.vm.carrying or not self.in_the_open():
             return x, y
         eye, t = self.eye_button(), self.target_at(x, y)
         if t and t[0] != V.ROOM or eye and eye[0] <= x < eye[2] and eye[1] <= y < eye[3]:
@@ -1852,6 +1873,7 @@ class Engine(Hooks):
     # ---- actions ----
     def do(self, verb, kind, n):
         """Perform a verb on a target and show what follows."""
+        self._doing(self.verb_text(verb, kind, n))
         if self.mode == "inventory" and verb == V.TAKE and kind == V.ITEM and n in self.vm.inventory():
             self.hold(n)                              # taken in hand, the pointer shows it
             return
@@ -2020,6 +2042,7 @@ class Engine(Hooks):
         f = self.found
         snapshot = dict(f, items=list(f["items"]))
         kind, n = f["target"]
+        self._doing(self._take_text(item))
         self.subject = (V.ITEM, item)
         if self._opener_guarded(item, kind, n):
             self.found = None
@@ -2110,7 +2133,27 @@ class Engine(Hooks):
         self.held = item
         self.menu = None
 
+    def _doing(self, text):
+        """The port's own, for a finger, which has no pointer whose word tells it: the red line
+        says what the tap did, while the answer is read and a moment longer."""
+        if ANDROID and text:
+            self.did = [text, time.monotonic() + DID_S]
+
+    def _done(self):
+        """What the red line says on a phone when no finger is dragging over something."""
+        if self.did and (self.messages or self.playing()):
+            self.did[1] = time.monotonic() + DID_S
+        if self.did and time.monotonic() < self.did[1]:
+            return self.did[0]
+        self.did = None
+        if self.held and not self.messages:
+            name = self.name(V.ITEM, self.held, article=False)
+            return "In your hand: %s." % name
+        return ""
+
     def pocket(self):
+        if self.held:
+            self._doing(self.verb_text(V.POCKET))
         self.held = None
         self.menu = None
 
@@ -2942,7 +2985,11 @@ class Engine(Hooks):
         return self.talk_with or self.vm.talking or None
 
     def _dismiss(self):
-        """Click a message away."""
+        """Click a message away; on a phone a long one may go on in another box first."""
+        msg = self.messages[0]
+        if msg.part + 1 < msg.parts:
+            msg.part += 1
+            return
         self.messages.pop(0)
 
     def status(self, mouse):
@@ -2955,6 +3002,13 @@ class Engine(Hooks):
             return self._take_text(hit[0]) if hit else ""
         if self.choice_box() and self.talking_to() and not self.menu:
             return self.verb_text(V.TALK, V.CHR, self.talking_to())
+        if ANDROID:
+            if self.square and self.square_item:
+                return self._spot_name((V.ITEM, self.square_item))
+            if self.choice_box() and not self.messages:
+                return ""
+            if not self.point_out or self.messages:
+                return self._done()
         if not mouse or self.messages or self.choice_box():
             return ""
         t = self.target_at(*mouse)
@@ -2983,7 +3037,7 @@ class Engine(Hooks):
             return self.found_click(*self.found_point(x, y))
         self.revealed, eye = None, self.eye_button()
         if eye and eye[0] <= x < eye[2] and eye[1] <= y < eye[3]:
-            self.reveal()
+            self.tap_eye()
             return True
         blank = self.on_black()
         x, y = self.menu_point(x, y)
@@ -3049,6 +3103,9 @@ class Engine(Hooks):
                 self.mode = "inventory"
             return True
         t = self.target_at(x, y)
+        if ANDROID and self.mode == "inventory" and not self.held and t and t[0] == V.ITEM:
+            self.item_square(t[1])
+            return True
         if t is not None:
             self.do(self.default_verb(t), *t)
             return True
@@ -3068,10 +3125,32 @@ class Engine(Hooks):
         if self.saves_view or self.messages or self.menu or self.found or self.choice_box() \
                 or y >= VIEW_H:
             return self.back()
+        t = self.target_at(x, y) if ANDROID and self.mode == "inventory" and not self.held else None
+        if t and t[0] == V.ITEM:
+            return self.item_square(t[1])
         f = self.cursors[self.square_frame()]
+        self.square_item = None
         self.square = (max(0, min(SCREEN_W - f.w, x - f.w // 2)),
                        max(0, min(SCREEN_H - f.h, y - f.h // 2)))
         return True
+
+    def item_square(self, item):
+        """The port's own, for a finger: the small square just above an item of the inventory. Its
+        buttons do it to that item at once, with no verb to carry over to it first."""
+        x1, y1, x2, _ = next(r for t, r in self.inventory_spots() if t == (V.ITEM, item))
+        f = self.cursors[SMALL_SQUARE_FRAME]
+        more = 0.2                                    # it is drawn bigger about its middle, by up to a third
+        self.square_item = item
+        self.square = (round(max(f.w * more, min(SCREEN_W - f.w * (1 + more), (x1 + x2 - f.w) / 2))),
+                       round(max(f.h * more, y1 - f.h * (1 + more))))
+        return True
+
+    def slot_item(self):
+        """The port's own, for a finger, which has no pointer to show it: (OB frame, x, y) of the
+        item in hand, on top of the middle slot's own picture until it is used or put away."""
+        f = self.ob(self.vm.get((0x7E << 8) | self.held)) if ANDROID and self.held and self.rewind is None else None
+        x1, y1, x2, y2 = SLOT
+        return f and (f, (x2 - x1 - f.w) // 2, (y2 - y1 - f.h) // 2)
 
     def button_at(self, x, y):
         """The panel button under the pointer (its outline rectangle), or None."""
@@ -3117,13 +3196,17 @@ class Engine(Hooks):
     def square_click(self, x, y):
         """A click while the square is open: a button chooses the pointer's verb (and puts the
         item in hand away, @0x0c93); anywhere else closes the square."""
-        sx, sy = self.square
-        self.square = None
+        (sx, sy), item = self.square, self.square_item
+        self.square = self.square_item = None
         small = self.mode == "inventory"
         buttons = SMALL_SQUARE_BUTTONS if small else SQUARE_BUTTONS
         for k, (x1, x2, y1, y2) in enumerate(buttons):
             verb = SMALL_SQUARE_VERBS[k] if small else k
             if sx + x1 <= x <= sx + x2 and sy + y1 <= y <= sy + y2:
+                if item:
+                    self.verb_mode = None
+                    self.do(verb, V.ITEM, item)
+                    return True
                 self.verb_mode = None if verb == SMART else verb
                 self.held = None
                 if verb == SMART and self.vm.carrying:   # the port's own: done with the body, it
@@ -3136,6 +3219,9 @@ class Engine(Hooks):
         if self.saves_view:           # the list of saved games: back to the settings menu
             self.saves_view = None
             self.settings_menu()
+            return True
+        if self.square and ANDROID:   # (the phone's back button)
+            self.square = None
             return True
         if self.messages:
             self._dismiss()
@@ -3280,6 +3366,7 @@ class Engine(Hooks):
         x1, y1, x2, y2 = SLOT
         for y in range(y1, y2):
             buf[y * SCREEN_W + x1:y * SCREEN_W + x2] = bytes([BEIGE]) * (x2 - x1)
+        item = self.slot_item()
         def put(w, h, px, x0, y0):
             for yy in range(h):
                 for xx in range(w):
@@ -3289,10 +3376,17 @@ class Engine(Hooks):
                         buf[y * SCREEN_W + x] = c
         if self.mode:
             put(*self._shrunk(room_view, SCREEN_W, VIEW_H, SCREEN_W), x1, y1)
-            return
-        for f, x, y, centred in self.slot_pictures():
-            w, h, px = self._shrunk(f.pixels, f.w, f.h, f.stride)
-            put(w, h, px, x1 + x - (w // 2 if centred else 0), y1 + y - (h // 2 if centred else 0))
+        else:
+            for f, x, y, centred in self.slot_pictures():
+                w, h, px = self._shrunk(f.pixels, f.w, f.h, f.stride)
+                put(w, h, px, x1 + x - (w // 2 if centred else 0), y1 + y - (h // 2 if centred else 0))
+        if item:                                      # on top of it
+            f, x, y = item
+            px = [f.pixels[b * f.stride + a] for b in range(f.h) for a in range(f.w)]
+            if self.mode:                             # a light edge, or it is lost in the small room
+                for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    put(f.w, f.h, [c and BEIGE for c in px], x1 + x + dx, y1 + y + dy)
+            put(f.w, f.h, px, x1 + x, y1 + y)
 
     def slot_pictures(self):
         """[(OB frame, x, y, centred)] what the slot shows of Rukov, from its corner (the redrawn
