@@ -308,8 +308,8 @@ class LongTexts(unittest.TestCase):
 
 @unittest.skipIf(pygame is None or not find_game(CONSPIRACY), "needs pygame and the Conspiracy copy")
 class Actions(unittest.TestCase):
-    """What does something where: a tap's bar of actions on a phone, the lit buttons of the
-    right-click square with a mouse (kgb/useful.py)."""
+    """What does something where (kgb/useful.py): the lit buttons of the square, which a right
+    click opens, or holding a finger down."""
 
     def setUp(self):
         import kgb.engine as E
@@ -344,39 +344,61 @@ class Actions(unittest.TestCase):
         self.go(16)                                           # a switch says nothing, but does it
         self.assertEqual(self.verbs("light switch"), [V.USE, V.INSPECT])
 
-    def test_a_tap_opens_the_bar(self):
+    def press(self, verb):
+        x1, x2, y1, y2 = self.E.SQUARE_BUTTONS[verb]
+        sx, sy = self.eng.square
+        self.eng.click(sx + (x1 + x2) // 2, sy + (y1 + y2) // 2)
+
+    def test_tap_and_hold_on_a_phone(self):
         eng, V = self.eng, self.V
         belov, at = self.spot("Belov")
         with mock.patch.object(self.E, "ANDROID", True), mock.patch.object(eng, "do") as do:
-            eng.click(*at)
-            self.assertEqual([b[:2] for b in eng.bar["buttons"]], [(V.TALK, "Talk"), (V.INSPECT, "Look")])
-            self.assertEqual(eng.status(at), "Belov")
-            do.assert_not_called()
-            x1, y1, x2, y2 = eng.bar["buttons"][1][2]
-            self.assertTrue(0 < x1 < x2 < 320 and 0 < y1 < y2 < 149)
-            eng.click((x1 + x2) // 2, (y1 + y2) // 2)
-            do.assert_called_once_with(V.INSPECT, *belov)
-            self.assertIsNone(eng.bar)
+            eng.click(*at)                                    # a tap: what fits best, at once
+            do.assert_called_once_with(V.TALK, *belov)
+            for look in ("redrawn", "classic"):
+                do.reset_mock()
+                eng.options["graphics"] = look
+                eng.right_click(*at)                          # held: all there is, the useful lit
+                self.assertEqual((eng.square_for, eng.square_lit), (belov, (V.TALK, V.INSPECT)))
+                self.assertEqual(eng.status(at), "Belov")
+                do.assert_not_called()
+                self.press(V.INSPECT)                         # done to him, and then forgotten
+                do.assert_called_once_with(V.INSPECT, *belov)
+                self.assertEqual((eng.square, eng.square_for, eng.verb_mode), (None, None, None))
             do.reset_mock()
-            eng.click(*at)
-            eng.click(*at)                                    # twice on the thing: the first of them
+            eng.right_click(*at)
+            self.press(self.E.SMART)                          # the smart pointer's own choice
             do.assert_called_once_with(V.TALK, *belov)
             do.reset_mock()
-            eng.click(*at)
+            eng.right_click(*at)
+            eng.click(5, 140)                                 # beside it: only closed
+            self.assertIsNone(eng.square)
+            eng.right_click(*at)
             eng.back()
-            self.assertIsNone(eng.bar)
-            window, there = self.spot("window")               # one thing to do only: done
-            eng.click(*at)
-            eng.click(*there)
-            do.assert_called_once_with(V.INSPECT, *window)
-            self.assertIsNone(eng.bar)
+            self.assertIsNone(eng.square)
+            do.assert_not_called()
 
-    def test_no_bar_with_a_mouse(self):
+    def test_the_square_has_room_to_be_big(self):
+        eng = self.eng
+        f = eng.cursors[self.E.SQUARE_FRAME]
+        with mock.patch.object(self.E, "ANDROID", True):
+            for x, y in ((0, 0), (319, 0), (0, 148), (319, 148), (160, 70)):
+                eng.right_click(x, y)
+                sx, sy = eng.square
+                self.assertTrue(f.w / 6 <= sx <= 320 - f.w * 7 / 6 and f.h / 6 <= sy <= 149 - f.h * 7 / 6, (x, y))
+                eng.back()
+
+    def test_a_mouse_keeps_the_verb_it_chose(self):
+        V = self.V
         belov, at = self.spot("Belov")
         with mock.patch.object(self.eng, "do") as do:
             self.eng.click(*at)
-            do.assert_called_once_with(self.V.TALK, *belov)
-        self.assertIsNone(self.eng.bar)
+            do.assert_called_once_with(V.TALK, *belov)
+            self.eng.right_click(*at)
+            self.assertIsNone(self.eng.square_for)
+            self.press(V.INSPECT)
+            do.assert_called_once()
+        self.assertEqual(self.eng.verb_mode, V.INSPECT)
 
     def test_the_square_is_lit_where_it_helps(self):
         eng, V = self.eng, self.V
@@ -386,17 +408,6 @@ class Actions(unittest.TestCase):
             eng.right_click(*at)
             self.assertEqual(eng.square_lit, lit)
             eng.square = None
-
-    def test_every_bar_fits(self):
-        eng, V = self.eng, self.V
-        with mock.patch.object(self.E, "ANDROID", True):
-            for room in range(1, eng.pack.room_count + 1):
-                self.go(room)
-                for t, _, _, points in eng.spots():
-                    for x, y in (points[0], points[-1]):
-                        if eng.open_bar(t, x, y):
-                            for _, _, (x1, y1, x2, y2) in eng.bar["buttons"]:
-                                self.assertTrue(3 <= x1 and x2 <= 317 and 3 <= y1 and y2 <= 146, (room, t))
 
 
 @unittest.skipIf(pygame is None or not find_game(CONSPIRACY), "needs pygame and the Conspiracy copy")
@@ -501,9 +512,22 @@ class HowToPlay(unittest.TestCase):
                 self.assertEqual(d.how_to_screen(eng).get_size(), (320, 200))
                 for _, does in d.HOW_TOUCH + d.HOW_MOUSE + d.HOW_PANEL:
                     self.assertLessEqual(d.small.width(does), 238)
+                self.assertEqual(d.touch_screen(eng).get_size(), (320, 200))
+                for line in (line for _, lines in d.HOW_TAP for line in lines):
+                    self.assertLessEqual(d.small.width(line), 240)
         eng._game_settings_menu()
         next(action for text, _, action in eng.menu[1] if text == "How to play")()
         self.assertTrue(eng.teach and eng.menu is None)
+
+    def test_a_phone_has_two_pages(self):
+        from kgb import engine as E
+        shown = []
+        display = mock.Mock(touch_screen="touch", how_to_screen="more")
+        with mock.patch.object(E, "beta_notice", lambda *a: shown.append(a[-1]) or True):
+            E.how_to_play(None, display, None, None, None)
+            with mock.patch.object(E, "ANDROID", True):
+                E.how_to_play(None, display, None, None, None)
+        self.assertEqual(shown, ["more", "touch", "more"])
 
     def test_the_title_lands_with_less_work(self):
         from kgb import title as T

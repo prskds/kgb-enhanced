@@ -715,7 +715,7 @@ class Display(Smooth):
         """The frame at time `now` (ms; None for a still: effects are not played), with the
         port's notices over it."""
         self._clock_now = now
-        self._prev_ops = [op for op in self.__dict__.get("_ops") or [] if op[5] not in ("spots", "eye", "bar")]
+        self._prev_ops = [op for op in self.__dict__.get("_ops") or [] if op[5] not in ("spots", "eye")]
         self._ops, self._cursor_layer, self._pointers = [], None, []
         self._underlays, self._shades, self._frame, self._glow = [], [], None, None
         self._row_layer = None                     # the blind's new rows, redrawn (_under_unroll)
@@ -1826,8 +1826,8 @@ class Display(Smooth):
             if style == "spots":
                 self._draw_spots(window, font["spots"], k, ox, oy, alpha * font["level"])
                 continue
-            if style == "bar":
-                self._draw_bar(window, font["bar"], k, ox, oy, alpha)
+            if style == "picture":
+                window.blit(font, (ox + x * k, oy + y * k))
                 continue
             if style == "eye":
                 self._draw_eye(window, font, k, ox, oy, alpha, bool(text))
@@ -1865,15 +1865,11 @@ class Display(Smooth):
                 self._ops.append((eye, "open" if eng.eye_open else "", 0, 0, None, "eye"))
             if lit:
                 self._ops.append(({"spots": lit, "level": level}, "", 0, 0, None, "spots"))
-            if eng.bar and not busy:
-                self._ops.append(({"bar": eng.bar["buttons"], "level": 1}, "", 0, 0, None, "bar"))
             return
         if eye:
             self._draw_eye(out, eye, 1, 0, 0, 255, eng.eye_open)
         if lit:
             self._draw_spots(out, lit, 1, 0, 0, 255 * level)
-        if eng.bar and not busy:
-            self._draw_bar(out, eng.bar["buttons"], 1, 0, 0, 255)
 
     def _draw_spots(self, window, spots, k, ox, oy, alpha):
         from .engine import VIEW_H
@@ -1907,52 +1903,6 @@ class Display(Smooth):
                 img = img.copy()
                 img.set_alpha(round(alpha))
             window.blit(img, (ox + here.x + k - m, oy + here.y + k - m))
-
-    def _draw_bar(self, window, buttons, k, ox, oy, alpha):
-        """A tap's actions (Engine.open_bar): buttons as the panel's on a dark plate, the first,
-        which a second tap on the thing does, ringed in the colour of what is lit."""
-        from .engine import BAR_LETTERS
-        n, m = 3, 3                                    # drawn 3 times as big, then made smooth; the plate's edge
-        x0, y0 = buttons[0][2][0] - m, buttons[0][2][1] - m
-        w, h = buttons[-1][2][2] + m - x0, buttons[0][2][3] + m - y0
-        key = (tuple((word, r[0] - x0, r[2] - x0) for _, word, r in buttons), k)
-        made = self.__dict__.setdefault("_bars", {})
-        if key not in made:
-            if len(made) > 40:
-                made.clear()
-            u = k * n
-            big = pygame.Surface((w * u, h * u), pygame.SRCALPHA)
-            big.fill((16, 12, 12, 0))
-            pygame.draw.rect(big, (16, 12, 12, 215), big.get_rect(), border_radius=5 * u)
-            for i, (_, _, (x1, y1, x2, y2)) in enumerate(buttons):
-                r = pygame.Rect((x1 - x0) * u, (y1 - y0) * u, (x2 - x1) * u, (y2 - y1) * u)
-                pygame.draw.rect(big, self.SPOT if i == 0 else (92, 66, 46), r, border_radius=3 * u)
-                r = r.inflate(-2 * u, -2 * u)
-                pygame.draw.rect(big, (112, 82, 58), r, border_radius=2 * u)                      # its lower edge
-                pygame.draw.rect(big, (238, 208, 160), r.move(0, 0).inflate(-u // 2, -u).move(0, -u // 2), border_radius=2 * u)
-                pygame.draw.rect(big, (203, 168, 122), r.inflate(-u, -2 * u), border_radius=2 * u)
-            img = pygame.transform.smoothscale(big, (w * k, h * k))
-            px = max(1, round(k * BAR_LETTERS))
-            middle = self.bar_word("H", px, k).get_bounding_rect().centery   # (all on one line, whatever hangs below)
-            for _, word, (x1, y1, x2, y2) in buttons:
-                t = self.bar_word(word, px, k)
-                box = t.get_bounding_rect()
-                img.blit(t, (((x1 + x2) / 2 - x0) * k - box.centerx, ((y1 + y2) / 2 - y0) * k - middle))
-            made[key] = img
-        img = made[key]
-        if alpha < 255:
-            img = img.copy()
-            img.set_alpha(alpha)
-        window.blit(img, (ox + x0 * k, oy + y0 * k))
-
-    def bar_word(self, word, px, k):
-        """A button's word, in letters of `px` screen pixels a pixel: clean strokes in Redrawn."""
-        ink = (44, 26, 18)
-        if self.small.clean:
-            return tinted(self.small.clean.letters(word, px), ink)
-        t = pygame.Surface((self.small.width(word) + 2, self.small.h + 2), pygame.SRCALPHA)
-        self.small.draw(t, word, 0, 0, ink)
-        return pygame.transform.scale(t, (t.get_width() * px, t.get_height() * px))
 
     def _draw_eye(self, window, rect, k, ox, oy, alpha, kept=False):
         """The eye: a round-cornered dark plate, half seen through, with an eye on it; `kept`:
@@ -2154,10 +2104,12 @@ class Display(Smooth):
     BETA_TEXT = "The copy of KGB you are using is a beta\nand only contains chapters 1 to 3."
 
     # What to do, and what it does: with fingers (a phone), or a mouse and keys.
-    HOW_TOUCH = (("Tap", "see what you can do there; tap twice: the first"),
-                 ("Hold", "every action there is, useful or not"),
-                 ("Drag", "move the pointer, or scroll a list"),
-                 ("The eye", "light up all you can use; tap twice: it stays"),
+    HOW_TAP = (("Tap", ("does what fits best: talk to a person, go", "through a door, look at a thing.")),
+               ("Hold", ("shows everything you can do with it. What", "is useful is lit; tap a button to do it.")),
+               ("The eye", ("lights up all you can use, with its name.", "Tap it twice and it all stays lit.")))
+    HOW_TOUCH = (("Drag", "move the pointer, or scroll a list"),
+                 ("Items", "tap one you carry: look, use or take it"),
+                 ("In hand", "tap where to use it; the figure puts it away"),
                  ("Back", "close a menu, or skip"))
     HOW_MOUSE = (("Left click", "do what the pointer shows (look, talk, enter)"),
                  ("Right click", "all you can do; what is useful there is lit"),
@@ -2171,17 +2123,58 @@ class Display(Smooth):
                  ("Hourglass", "wait: people come and go by the clock"),
                  ("Arrows", "rewind to an earlier moment"))
 
-    def how_to_screen(self, eng):
-        """The port's own page on how to play: the controls, then the buttons of the panel."""
+    def touch_screen(self, eng):
+        """The port's own, on a phone: the page before that: what a tap does, holding (with the
+        square as it then looks over a door), the eye."""
+        from . import vm as V
+        from .engine import EYE_BUTTON, SQUARE_FRAME
+        out, bx, by, bw, bh = self._how_page(eng, "How to play: tap, hold, and the eye")
+        y, k = by + 9, getattr(self, "hires_k", 0)
+        for what, lines in self.HOW_TAP:
+            for dx in self._bold_steps():
+                self.small.draw(out, what, bx + 10 + dx, y, TITLE_BAR)
+            for line in lines:
+                self.small.draw(out, line, bx + 60, y, PANEL_TEXT)
+                y += 11
+            if what == "Hold":                        # its picture: a door's
+                lit, f = (V.GO, V.INSPECT, V.LISTEN, V.KNOCK), eng.cursors[SQUARE_FRAME]
+                x = (SCREEN_W - f.w) // 2
+                big = self._pointer_clean(eng, SQUARE_FRAME, 0, k, lit=lit) if k >= 2 else None
+                if big is not None:
+                    self._ops.append((big, "", x, y + 4, None, "picture"))
+                else:
+                    img = self.sprite(eng, eng.cursors, SQUARE_FRAME).copy()
+                    self._square_lit(img, lit)
+                    out.blit(img, (x, y + 4))
+                y += f.h + 5
+            y += 6
+        w, h = EYE_BUTTON[2] - EYE_BUTTON[0], EYE_BUTTON[3] - EYE_BUTTON[1]
+        eye = (bx + 17, y - 15, bx + 17 + w, y - 15 + h)      # under its name
+        if k >= 2:
+            self._ops.append((eye, "", 0, 0, None, "eye"))
+        else:
+            self._draw_eye(out, eye, 1, 0, 0, 255)
+        return out
+
+    def _how_page(self, eng, title):
+        """An empty page: (surface, x, y, width, height of its panel)."""
         self._ops, self._cursor_layer, self._pointers = [], None, []   # may be the first screen
         self._text_mode(eng, getattr(self, "hires_k", 0) >= 2)
         out = pygame.Surface((SCREEN_W, SCREEN_H))
         out.fill(SAVES_BG)
         bx, by, bw, bh = 8, 20, SCREEN_W - 16, 174
-        self.title_bar(out, "How to play", bx, by - 15, bw, 16)
+        self.title_bar(out, title, bx, by - 15, bw, 16)
         pygame.draw.rect(out, PANEL, (bx, by, bw, bh))
         pygame.draw.rect(out, PANEL_EDGE, (bx, by, bw, bh), 1)
         pygame.draw.line(out, PANEL_LIGHT, (bx + 1, by + 1), (bx + bw - 2, by + 1))
+        go = "Tap to go on" if ANDROID else "Click to go on"
+        for dx in self._bold_steps():
+            self.small.draw(out, go, (SCREEN_W - self.small.width(go)) // 2 + dx, by + bh - 14, BUTTON_RED)
+        return out, bx, by, bw, bh
+
+    def how_to_screen(self, eng):
+        """The port's own page on how to play: the controls, then the buttons of the panel."""
+        out, bx, by, _, _ = self._how_page(eng, "How to play")
         y = by + 8
         for rows in (self.HOW_TOUCH if ANDROID else self.HOW_MOUSE, self.HOW_PANEL):
             for what, does in rows:
@@ -2190,9 +2183,6 @@ class Display(Smooth):
                 self.small.draw(out, does, bx + 67, y, PANEL_TEXT)
                 y += 14
             y += 6
-        go = "Tap to go on" if ANDROID else "Click to go on"
-        for dx in self._bold_steps():
-            self.small.draw(out, go, (SCREEN_W - self.small.width(go)) // 2 + dx, by + bh - 14, BUTTON_RED)
         return out
 
     def beta_screen(self, eng):
@@ -3401,7 +3391,8 @@ class Display(Smooth):
             lit = eng.square_lit if not eng.square_item and not eng.mode else ()
             if lit:
                 self._square_lit(img, lit)
-            r = eng.square_button_at(*eng.square_point(*mouse))   # the button under the pointer (recording of the original)
+            r = None if eng.square_for and not eng.point_out else \
+                eng.square_button_at(*eng.square_point(*mouse))   # the button under the pointer (recording of the original)
             if r:
                 pygame.draw.rect(img, BUTTON_RED, (r[0] - sx, r[1] - sy, r[2] - r[0] + 1, r[3] - r[1] + 1), 1)
             big = None
@@ -3409,10 +3400,8 @@ class Display(Smooth):
                 big = self._pointer_clean(eng, eng.square_frame(), 0, self._pointer_px(eng),
                                           r and (r[0] - sx, r[1] - sy, r[2] - r[0], r[3] - r[1]), lit)
             self._point(surf, img, (sx, sy), eng.square_centre(), moves=False, big=big)
-            if eng.square_item:                       # (a finger has no word to choose with)
+            if ANDROID:                               # (a finger has no word to choose with)
                 return
-        if eng.bar:                                   # (nor its word over the bar)
-            return
         if mouse[1] >= VIEW_H and eng.slot_item():    # (nor an arrow, on the item in the slot)
             return
         eye = eng.eye_button()

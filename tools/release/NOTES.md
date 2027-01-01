@@ -1,8 +1,9 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
 New in 1.0.2:
-- **On a phone, a tap shows what you can usefully do there:** Talk and Look for Belov; Go, Look, Listen and Knock for a door. Tap a button, or tap the thing again for the first of them. Where only one thing makes sense, the tap does it at once. Hold for every action, as before.
-- **On a computer, the right-click menu lights up what is useful** for the thing you clicked; the rest goes dim, but can still be chosen (Enhanced and Redrawn; Classic stays as the original).
+- **The menu of actions lights up what is useful** for the thing you opened it over: Talk and Look for Belov; Go, Look, Listen and Knock for a door. The rest goes dim, but can still be chosen. On a computer it opens with a right click (Enhanced and Redrawn; Classic stays as the original), on a phone by holding a finger on the thing.
+- **On a phone, a button of that menu acts at once** on what you held. A tap does what fits best, as before.
+- **On a phone, how to play is explained at the first start:** tapping, holding, the eye, your things and the panel. After that it is in the settings (the wrench), under How to play.
 - Actions that could be dangerous are not marked as such: that is for you to find out.
 
 New in 1.0.1 (Android; the Windows version plays as before):
