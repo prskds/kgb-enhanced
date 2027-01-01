@@ -80,7 +80,7 @@ For 64-bit phones with Android 7 or later; new, and not played through yet. It i
 
 Tap a thing to do what fits best, hold a finger on it for every action (what is useful there is lit), drag to move the pointer (it stays above your finger) or scroll a list; the back
 button is Esc. The eye in the corner, or a tap with two fingers, lights up everything you can use for a moment, with its
-name; tap the eye twice and it stays lit. The eye can be turned off in the settings. On a computer, F2 does the same. A page on how to
+name; tap the eye twice and it stays lit. The eye can be turned off in the settings. On a computer, Shift does the same, for as long as you hold it. A page on how to
 play comes up at the first start on a phone, and is in the settings everywhere. Text and menus are a size bigger on phones.
 
 ### From the source code (any system with Python)
@@ -153,7 +153,7 @@ a key skips to the next part; Esc skips all of it.
 inventory, hourglass (let time pass) and the clock, with Rewind under it.
 
 Keys: I or Tab inventory, W wait, H hint, Backspace rewind, Esc back (twice to quit), F1 shows the
-clickable zones, F2 lights up everything you can use, Ctrl+G switches between the graphics modes. Ctrl+R starts and stops a recording of the picture and the music, saved as an MP4
+clickable zones, Shift lights up everything you can use (hold it to keep it lit; F2 does it for a moment), Ctrl+G switches between the graphics modes. Ctrl+R starts and stops a recording of the picture and the music, saved as an MP4
 in `recordings/` (needs `ffmpeg.exe` in an `ffmpeg/` folder or on the PATH; MIDI music is not
 recorded). For debugging: PgUp/PgDn step through rooms, C held with 1-4 starts that chapter.
 
@@ -165,8 +165,10 @@ the game offers it), restart the chapter, a new game, quit. They are kept in `sa
 
 **The port's own additions**, each optional:
 
-- **Hints:** ask in the settings or press H; asking again says more, up to a plain answer. Written for
-  the port, the same in all three releases (`kgb/hints.py`; `py -3 -m kgb hints` lists them).
+- **Hints:** ask in the settings or press H. They follow what you have done so far, the room you are in
+  and the clock; with several things open you choose what the hint is about. Asking again says more, up
+  to a plain answer. Written for the port, the same in all three releases (`kgb/hints.py`;
+  `py -3 -m kgb hints` lists them).
 - **Warnings:** a one-time nudge before a mistake that would leave the game unwinnable, such as leaving
   Golitsin's building without the matches (`kgb/warnings.py`; `py -3 -m kgb warnings` lists them).
 - **Continue from here:** Rewind steps back through the chapter's lines and rooms, as in the original;

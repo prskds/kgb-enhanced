@@ -20,7 +20,7 @@ import time
 
 from . import vm as V
 from . import useful
-from .gamefiles import BETA, GameDir
+from .gamefiles import BETA, DISK, GameDir
 from .pac import Pack, render_room
 from .script import Script
 from .smooth import enhanced
@@ -266,6 +266,8 @@ SMALL_SQUARE_FRAME = 14
 SMALL_SQUARE_BUTTONS = [(0, 30, 0, 15), (31, 61, 0, 15), (0, 30, 16, 31), (31, 61, 16, 31)]
 SMALL_SQUARE_VERBS = [0, 3, 10, 9]                 # LOOK USE DESTROY TAKE
 SQUARE_MORE = 0.2                  # on a phone the square is drawn bigger about its middle, by up to a third
+REVEAL_MS, REVEAL_FADE_MS = 2600, 350       # all lit up: for how long, and how it goes
+LOOK_HELD_MS = 400                          # Shift down for longer than this is holding it
 DOUBLE_TAP_S = 0.5                 # two taps on the eye this close together: a double tap
 DID_S = 2.5                        # on a phone: what a tap did stays in the red line this long after
 WAIT_MINUTES = 5                   # per click (the walkthrough: 4:00 -> 4:05); not traced yet
@@ -463,6 +465,7 @@ class Engine(Hooks):
         self.vm = Machine(Script.from_file(self.game.read("CHAP%d%s.SQX" % (chapter, self.lang))), self,
                           texts=self.text)
         self.vm.room_zones = self._zone_actions
+        self.vm.identified = chapter == 1 and self.game.edition == DISK
         self.state.data = self.vm.data                # the links' rooms as the script changes them
                                                       # (cars parked, the elevator's floor)
         self.vm.carry = self.carry                    # kept across chapters, like KGBPRG [0x8b7]
@@ -1704,6 +1707,7 @@ class Engine(Hooks):
     eye_open = False     # on a phone: a double tap on the eye keeps it all lit, until it is tapped again
     _eye_tapped = None   # when it was tapped last
     point_out = False    # a finger moves the pointer: what is under it is lit
+    looking = None       # on a computer: when Shift went down; all is lit for as long as it is held
 
     def in_the_open(self):
         """Nothing lies over the room or the inventory: no text, menu, list or question."""
@@ -1752,9 +1756,20 @@ class Engine(Hooks):
         return "" if s == "it" else s[:1].upper() + s[1:]
 
     def reveal(self):
-        """Light up all of it for a moment (the eye button, two fingers, F2)."""
+        """Light up all of it for a moment (the eye button, two fingers, Shift, F2)."""
         spots = self.spots()
         self.revealed = [None, spots] if spots else None
+
+    def look(self, down, now):
+        """Shift, asked every frame: held, all stays lit, from room to room; let go, it fades. Just
+        pressed, it is the eye button: lit for a moment."""
+        if down and self.looking is None:
+            self.looking = now
+            self.reveal()
+        elif not down and self.looking is not None:
+            held, self.looking = now - self.looking, None
+            if held > LOOK_HELD_MS and self.revealed:
+                self.revealed[0] = min(self.revealed[0] or 0, now - REVEAL_MS + REVEAL_FADE_MS)
 
     def tap_eye(self):
         """Once: all lit for a moment. Twice (a phone): it stays, from room to room. Then once
@@ -1774,6 +1789,9 @@ class Engine(Hooks):
             self.revealed = None
         if self.eye_open:
             return self.spots()
+        if self.looking is not None:                  # what is here now, not where it was pressed
+            spots = self.spots()
+            self.revealed = [self.revealed[0] if self.revealed else None, spots] if spots else None
         if self.revealed:
             return self.revealed[1]
         if self.point_out and mouse and mouse[1] < VIEW_H:
@@ -2601,13 +2619,21 @@ class Engine(Hooks):
 
     def hint(self):
         """The port's own hint for the game as it stands (kgb/hints.py), as red narration: the
-        same hint asked again says more."""
+        same hint asked again says more. With several things to do, a list of topics first."""
         from .hints import Hints
         if getattr(self, "hints", None) is None or self.hints.chapter != self.chapter:
             self.hints = Hints(self)
+        topics = self.hints.topics()
+        if len(topics) < 2:
+            return self._say_hint(None)
+        self.menu, self._menu_stack = ("A hint about...", [
+            (h["about"][:1].upper() + h["about"][1:], False, lambda h=h: self._say_hint(h))
+            for h in topics]), []
+
+    def _say_hint(self, h):
         self.menu, self._menu_stack = None, []
         logged = len(self._new_lines)
-        self._piece(self.hints.ask(), False, 0)
+        self._piece(self.hints.ask(h), False, 0)
         del self._new_lines[logged:]                  # a hint is not part of the story (rewind)
 
     def _quit(self):
@@ -4083,6 +4109,7 @@ def run(game_path, chapter=1, room=None, debug=False, screenshot=None, clicks=()
                 elif (ch := chapter_cheat(ev.key, pygame.key.get_pressed()[pygame.K_c],
                                           eng.game.chapter_numbers())):
                     eng.load_chapter(ch)              # C + 1-4: start that chapter (debugging)
+        eng.look(bool(pygame.key.get_mods() & pygame.KMOD_SHIFT), pygame.time.get_ticks())
         if ANDROID:
             from .phone import pointing
             eng.point_out = pointing()

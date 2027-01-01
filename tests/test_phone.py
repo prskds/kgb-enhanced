@@ -105,13 +105,39 @@ class WhatCanBeUsed(unittest.TestCase):
             rooms += bool(self.eng.spots())
         self.assertGreater(rooms, 30)
 
+    def test_shift_lights_up_as_long_as_it_is_held(self):
+        from kgb.engine import REVEAL_FADE_MS, REVEAL_MS
+        eng, frame = self.eng, lambda down, now: (self.eng.look(down, now), self.d.compose(self.eng, (1, 1), now))
+        eng.goto(44)
+        frame(True, 1000)
+        self.assertEqual(eng.revealed[1], eng.spots())
+        frame(False, 1100)                                           # a short press: for a moment
+        self.assertTrue(eng.lit(None))
+        frame(False, 1000 + REVEAL_MS)
+        self.assertEqual(eng.lit(None), [])
+        frame(True, 9000)
+        frame(True, 9000 + 3 * REVEAL_MS)                            # held: for as long
+        self.assertTrue(eng.lit(None))
+        eng.goto(45)                                                 # and from room to room
+        frame(True, 9100 + 3 * REVEAL_MS)
+        self.assertEqual(eng.lit(None), eng.spots())
+        eng.messages.append("A text lies over the room.")
+        self.assertEqual(eng.lit(None), [])
+        eng.messages.clear()
+        frame(True, 9200 + 3 * REVEAL_MS)
+        self.assertEqual(eng.lit(None), eng.spots())
+        frame(False, 9300 + 3 * REVEAL_MS)                           # let go: it fades at once
+        frame(False, 9300 + 3 * REVEAL_MS + REVEAL_FADE_MS)
+        self.assertEqual(eng.lit(None), [])
+
     def test_the_eye_lights_up_and_a_tap_beside_a_thing_is_on_it(self):
         x1, y1, x2, y2 = self.eng.eye_button()
         self.eng.click((x1 + x2) // 2, (y1 + y2) // 2)
         self.assertTrue(self.eng.revealed and self.eng.lit(None))
         self.d.compose(self.eng, (1, 1), 1000)
         self.d.draw_hires(self.window, 4, 0, 0)
-        self.d.compose(self.eng, (1, 1), 1000 + self.d.REVEAL_MS)
+        from kgb.engine import REVEAL_MS
+        self.d.compose(self.eng, (1, 1), 1000 + REVEAL_MS)
         self.assertIsNone(self.eng.revealed)                         # it goes by itself
         from kgb import vm as V
         beside = [(x, y) for y in range(3, 146, 4) for x in range(3, 290, 4)

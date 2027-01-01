@@ -30,16 +30,30 @@ def clear(eng):
         eng.back()
 
 
-def ask(eng):
-    """Ask for a hint; the text shown."""
-    eng.hint()
-    text = str(eng.messages[-1])
-    clear(eng)
-    return text
+def hint(hint_id):
+    return next(h for h in H.HINTS if h["id"] == hint_id)
 
 
 def texts(hint_id):
-    return next(h for h in H.HINTS if h["id"] == hint_id)["texts"]
+    return hint(hint_id)["texts"]
+
+
+def topics(eng):
+    return [h["id"] for h in H.Hints(eng).topics()]
+
+
+def ask(eng, hint_id=None):
+    """Ask for a hint, from the list of topics if there is one (`hint_id`, else the first); the
+    text shown."""
+    eng.hint()
+    if eng.menu:
+        about = [t for t, _, _ in eng.menu[1]]
+        want = hint(hint_id)["about"] if hint_id else about[0]
+        k = [t.lower() for t in about].index(want.lower())
+        eng.menu[1][k][2]()
+    text = str(eng.messages[-1])
+    clear(eng)
+    return text
 
 
 def put(eng, room=None, carried=(), **cur):
@@ -54,17 +68,28 @@ def put(eng, room=None, carried=(), **cur):
         m.data[m.cur + int(off[1:], 16)] = value
 
 
+def on_kursk_street(eng, room):
+    """Galushkin's assignment given, arrived on Kursk Street, now in `room`."""
+    m = eng.vm
+    put(eng, room=room, x00=m.cur_byte(0x00) | 0x08, x01=m.cur_byte(0x01) | 0x80, x32=5)
+    m.data[m.record(2, 1)] |= 0x80
+
+
 class Table(unittest.TestCase):
     def test_entries(self):
         ids = [h["id"] for h in H.HINTS]
         self.assertEqual(len(ids), len(set(ids)))
         for h in H.HINTS:
             self.assertIn(h["chapter"], (1, 2, 3, 4), h["id"])
-            self.assertTrue(1 <= len(h["texts"]) <= 3, h["id"])
+            self.assertTrue(h["about"], h["id"])
+            self.assertIn(h.get("kind", "goal"), ("goal", "now", "last"), h["id"])
+            for rooms, said in [(None, h["texts"])] + list(h.get("here", ())):
+                self.assertTrue(1 <= len(said) <= 3, h["id"])
+                self.assertTrue(rooms is None or isinstance(rooms, tuple), h["id"])
             self.assertTrue(h.get("note"), h["id"])
             self.assertTrue(callable(h["when"]), h["id"])
-            self.assertTrue(h["rooms"] is None or isinstance(h["rooms"], tuple), h["id"])
-        self.assertEqual({h["chapter"] for h in H.HINTS}, {1, 2, 3, 4})
+            self.assertIsInstance(h.get("rooms", ()), tuple, h["id"])
+        self.assertEqual([h["chapter"] for h in H.HINTS if h.get("kind") == "last"], [1, 2, 3, 4])
 
     def test_list_command(self):
         from kgb.__main__ import main
@@ -104,45 +129,97 @@ class InEachRelease(unittest.TestCase):
             data, clock = bytes(eng.vm.data), eng.clock_text()
             eng.hint()
             self.assertEqual(eng.messages[-1].speaker, 0)          # narration: red
+            said = [str(eng.messages[-1])]
             clear(eng)
-            said = [texts("c1-briefing")[0]] + [ask(eng) for _ in range(2)]
             want = texts("c1-briefing")
-            self.assertEqual(said, [want[0], want[1], want[1]])   # the last one repeats
+            said += [ask(eng) for _ in range(len(want))]
+            for one, text in zip(said, want + want[-1:]):          # the last one repeats
+                self.assertTrue(one.startswith(text), (one, text))
             self.assertEqual((bytes(eng.vm.data), eng.clock_text()), (data, clock))
 
     def test_golitsins_office(self):
         for eng in self.each():
             put(eng, room=48, x00=eng.vm.cur_byte(0x00) | 0x08, x32=2)       # briefed, phase 2
-            self.assertEqual(ask(eng), texts("c1-show-id")[0])
+            self.assertEqual(topics(eng)[0], "c1-show-id")
             put(eng, x27=0x10)                                               # ID shown
             put(eng, room=49)
-            self.assertEqual(ask(eng), texts("c1-search-desk")[0])
-            self.assertEqual(ask(eng), texts("c1-search-desk")[1])
+            self.assertEqual(topics(eng)[0], "c1-search-desk")
+            self.assertTrue(ask(eng, "c1-search-desk").startswith(texts("c1-search-desk")[0]))
+            self.assertTrue(ask(eng, "c1-search-desk").startswith(texts("c1-search-desk")[1]))
             put(eng, carried=(H.MATCHES, H.BOX_OF_MATCHES, H.BATTERIES))
-            self.assertEqual(ask(eng), texts("c1-drawer-key")[0])
+            self.assertIn("c1-drawer-key", topics(eng))
             put(eng, carried=(H.SMALL_KEY,))
-            self.assertEqual(ask(eng), texts("c1-open-drawer")[0])
-            put(eng, carried=(H.RECORDER,))
-            self.assertEqual(ask(eng), texts("c1-batteries")[0])
+            self.assertIn("c1-open-drawer", topics(eng))
+            put(eng, carried=(H.RECORDER, H.CASSETTE))
+            self.assertIn("c1-play-tape", topics(eng))
+
+    def test_gone_without_looking_round(self):
+        """Whoever leaves Golitsin's before having been inside is sent back there."""
+        for eng in self.each():
+            put(eng, room=37, x00=eng.vm.cur_byte(0x00) | 0x08, x32=2)
+            self.assertIn("c1-to-golitsin", topics(eng))
 
     def test_locked_up_with_mickey(self):
+        """What can't wait stands alone, and follows what has been done."""
         for eng in self.each():
             put(eng, x00=eng.vm.cur_byte(0x00) | 0x08, x32=5, room=32)
-            self.assertEqual(ask(eng), texts("c1-captive-bug")[0])
-            eng.vm.data[eng.vm.record(3, H.ROOM_BUG)] |= 0x20                # destroyed
-            self.assertEqual(ask(eng), texts("c1-captive-door")[0])
-            self.assertEqual(ask(eng), texts("c1-captive-door")[1])
+            self.assertEqual(topics(eng), ["c1-captive-bug"])
+            m = eng.vm
+            m.data[m.record(3, H.ROOM_BUG)] |= 0x20                          # destroyed
+            for who in (H.VERTO, H.RITA):
+                m.data[m.record(1, who) + V.CHR_ROOM] = 29
+            self.assertEqual(topics(eng), ["c1-captive-listen"])
+            put(eng, x16=0x10)                                               # overheard them
+            self.assertEqual(topics(eng), ["c1-captive-door"])
+            m.data[m.record(1, H.VERTO) + V.CHR_ROOM] = 0                    # he goes to look
+            self.assertEqual(topics(eng), ["c1-captive-call"])
+            self.assertEqual(ask(eng), texts("c1-captive-call")[0] + " " +
+                             hint("c1-captive-call")["clock"](None))
 
-    def test_nothing_fits(self):
+    def test_a_list_of_topics(self):
         for eng in self.each():
-            put(eng, x00=eng.vm.cur_byte(0x00) | 0x08, x32=5, room=44)
-            self.assertEqual(ask(eng), H.NOTHING)
+            on_kursk_street(eng, 1)
+            self.assertEqual(topics(eng), ["c1-dollars", "c1-clipboard", "c1-into-club"])
+            eng.hint()
+            heading, rows = eng.menu
+            self.assertEqual(heading, "A hint about...")
+            self.assertEqual([t for t, _, _ in rows], ["Money", "Getting people to talk", "The club"])
+            rows[2][2]()
+            self.assertIsNone(eng.menu)
+            self.assertTrue(str(eng.messages[-1]).startswith(texts("c1-into-club")[0]))
+            clear(eng)
+            self.assertEqual(eng._new_lines, [])                             # not in the story
+
+    def test_the_room_you_are_in(self):
+        """A hint with something to say about this room says that, and comes first."""
+        for eng in self.each():
+            on_kursk_street(eng, 36)
+            self.assertEqual(topics(eng)[0], "c1-into-club")
+            self.assertTrue(ask(eng).startswith(hint("c1-into-club")["here"][0][1][0]))
+
+    def test_last_resort(self):
+        """With no goal left there is still an answer."""
+        for eng in self.each():
+            hints = H.Hints(eng)
+            hints.active = [h for h in hints.active if h.get("kind") == "last"]
+            self.assertEqual([h["id"] for h in hints.topics()], ["c1-last"])
+            self.assertEqual(hints.ask(), texts("c1-last")[0])
 
     def test_later_chapters_start(self):
         for chapter, first in ((2, "c2-papers"), (3, "c3-board"), (4, "c4-quay")):
             for eng in self.each(chapter):
-                self.assertEqual(ask(eng), texts(first)[0])
-                self.assertEqual(ask(eng), texts(first)[1])
+                for text in texts(first)[:2]:
+                    self.assertTrue(ask(eng, first).startswith(text), first)
+
+    def test_renamed_people(self):
+        """People the story gives another name later don't take their hints with them."""
+        for eng in self.each(2):
+            before = {h["id"] for h in H.Hints(eng).active}
+            m = eng.vm
+            for who in range(1, 50):
+                at = m.record(1, who) + 8
+                m.data[at:at + 2] = m.data[m.record(1, 1) + 8:m.record(1, 1) + 10]
+            self.assertEqual({h["id"] for h in H.Hints(eng).active}, before)
 
     def test_new_chapter_new_hints(self):
         for eng in self.each():

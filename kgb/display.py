@@ -1845,18 +1845,20 @@ class Display(Smooth):
             window.blit(img, (round(ox + x * k) - m, round(oy + y * k) - m))
 
     # ---- for fingers: what can be used, lit up with its name (Engine.lit), and the eye ----
-    REVEAL_MS, REVEAL_FADE_MS = 2600, 350
     SPOT = (255, 214, 120)
 
     def _show_spots(self, out, eng, mouse, now):
         """Over the finished frame, or kept for the screen where the text is."""
+        from .engine import REVEAL_FADE_MS, REVEAL_MS
         busy = now is not None and eng.playing(now) or self._zoom
         lit, level = ([], 0) if busy else (eng.lit(mouse), 1.0)
         if eng.revealed and lit and now is not None:
             if eng.revealed[0] is None:
                 eng.revealed[0] = now
-            left = eng.revealed[0] + self.REVEAL_MS - now
-            level = max(0.0, min(1.0, (now - eng.revealed[0]) / 120 + 0.2, left / self.REVEAL_FADE_MS))
+            if eng.looking is not None:               # Shift is held: it doesn't run out
+                eng.revealed[0] = max(eng.revealed[0], now - REVEAL_MS + REVEAL_FADE_MS)
+            left = eng.revealed[0] + REVEAL_MS - now
+            level = max(0.0, min(1.0, (now - eng.revealed[0]) / 120 + 0.2, left / REVEAL_FADE_MS))
             if left <= 0:
                 eng.revealed, lit = None, []
         eye = None if busy else eng.eye_button()
@@ -2109,7 +2111,7 @@ class Display(Smooth):
                ("The eye", ("lights up all you can use, with its name.", "Tap it twice and it all stays lit.")))
     HOW_MOUSE = (("Left click", "do what the pointer shows (look, talk, enter)"),
                  ("Right click", "all you can do; what is useful there is lit"),
-                 ("F2", "light up all you can use"),
+                 ("Shift", "light up all you can use; hold it to keep it lit"),
                  ("H", "a hint, if hints are on"),
                  ("Esc", "close a menu, or skip"))
     HOW_PANEL = (("Wrench", "save, load, hints and settings"),

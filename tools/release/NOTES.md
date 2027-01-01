@@ -1,5 +1,10 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 1.0.3:
+- **New hints, for all four chapters** (H, or in the settings): they follow what you have done so far, the room you are in and the clock. With several things open you choose what the hint is about. Asking again says more, up to the plain answer, and in a dead end they say what to rewind to.
+- **On a computer, Shift lights up everything you can use,** with its name: hold it and it stays lit from room to room, press it briefly for a moment's look.
+- **KGB on floppy disks:** chapter 1 starts again. It ended at once with "You are not Rukov!", because the original asked for a number out of its printed manual and the port never did. The question now counts as answered.
+
 New in 1.0.2:
 - **The menu of actions lights up what is useful** for the thing you opened it over: Talk and Look for Belov; Go, Look, Listen and Knock for a door. The rest goes dim, but can still be chosen. On a computer it opens with a right click (Enhanced and Redrawn; Classic stays as the original), on a phone by holding a finger on the thing.
 - **On a phone, a button of that menu acts at once** on what you held. A tap does what fits best, as before.

@@ -3286,6 +3286,29 @@ class EditionBeta(unittest.TestCase):
         self.assertEqual(Engine(GAME, 1).room.number, 44)
 
 
+@unittest.skipUnless(DSK, "needs KGB on floppy disks")
+class ManualQuestion(unittest.TestCase):
+    """The floppy release asked for a number out of the manual; the port takes it as answered."""
+
+    def test_chapter_1_starts(self):
+        from kgb import engine as E, vm as V
+        eng = E.Engine(DSK, 1)
+        vm = eng.vm
+        self.assertEqual((vm.room, vm.cur_byte(V.NEXT_CHAPTER)), (44, 1))
+        self.assertFalse(any("not Rukov" in str(m) for m in eng.messages))
+        vm.data[vm.cur + 0x43] = 255                     # as when Verto takes your picture
+        eng.messages.clear()
+        eng.go_through(106)
+        self.assertEqual((vm.room, vm.cur_byte(V.NEXT_CHAPTER)), (45, 1))
+
+    def test_only_there(self):
+        from kgb import engine as E
+        self.assertFalse(E.Engine(DSK, 2).vm.identified)
+        for copy in filter(None, (CSP, GAME)):
+            if copy.edition != DISK:
+                self.assertFalse(E.Engine(copy, 1).vm.identified)
+
+
 class ParkMeeting(unittest.TestCase):
     """Chapter 2, seen from the entrance of Ladoga Park: Romeo's contact comes first."""
 

@@ -338,10 +338,24 @@ class Machine:
                 depth += 1
         return len(blocks)
 
+    identified = False      # see _identify
+
+    def _identify(self):
+        """The floppy release's chapter 1: the program asked for numbers out of the printed manual
+        (KGBDISK sub_1740) and the script compares them with its links' +6: cur+0x47 with link
+        cur[0x31], cur+0x43 with link cur[0x3d]; a wrong one is "You are not Rukov!" and the end.
+        The port doesn't ask: both are always right. (The script also uses cur+0x43 for
+        something else, so this is done before every run.)"""
+        for question, answer, link in ((0x31, 0x47, 2), (0x3D, 0x43, 1)):
+            self.data[self.cur + question] = link
+            self.data[self.cur + answer] = self.field(4, link, 6)
+
     def run(self, addr, reset_choices=True):
         """Run the script from `addr` until it ends. Returns the end code (cur+0x39) or None."""
         if reset_choices:
             self.reset_choices()
+        if self.identified:
+            self._identify()
         order = self._order()
         stack = []
         idx, op_i, check_else = order[addr], 0, True
