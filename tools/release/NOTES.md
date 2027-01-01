@@ -1,5 +1,10 @@
 **You need your own copy of KGB or Conspiracy.** No game files are included.
 
+New in 1.0.2:
+- **On a phone, a tap shows what you can usefully do there:** Talk and Look for Belov; Go, Look, Listen and Knock for a door. Tap a button, or tap the thing again for the first of them. Where only one thing makes sense, the tap does it at once. Hold for every action, as before.
+- **On a computer, the right-click menu lights up what is useful** for the thing you clicked; the rest goes dim, but can still be chosen (Enhanced and Redrawn; Classic stays as the original).
+- Actions that could be dangerous are not marked as such: that is for you to find out.
+
 New in 1.0.1 (Android; the Windows version plays as before):
 - **Texts stay in their boxes:** a long text, such as everything you find again in one cupboard, goes on in a next box (tap to turn to it), and the sentence under a chapter's title gets slightly smaller letters when it would not fit.
 - **Inventory:** tap a thing and a small menu opens above it: LOOK, USE, DESTROY, TAKE.

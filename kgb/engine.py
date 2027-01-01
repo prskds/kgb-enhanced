@@ -19,6 +19,7 @@ import struct
 import time
 
 from . import vm as V
+from . import useful
 from .gamefiles import BETA, GameDir
 from .pac import Pack, render_room
 from .script import Script
@@ -264,6 +265,11 @@ ITEMS_AT, ITEMS_DX, ITEMS_DY, ITEMS_PER_ROW = (106, 136), 30, 24, 7
 SMALL_SQUARE_FRAME = 14
 SMALL_SQUARE_BUTTONS = [(0, 30, 0, 15), (31, 61, 0, 15), (0, 30, 16, 31), (31, 61, 16, 31)]
 SMALL_SQUARE_VERBS = [0, 3, 10, 9]                 # LOOK USE DESTROY TAKE
+# The bar of actions a tap opens on a phone: what does something there, in words.
+BAR_WORDS = {V.INSPECT: "Look", V.TALK: "Talk", V.GO: "Go", V.USE: "Use", V.MOVE: "Carry", V.FIGHT: "Fight", V.LISTEN: "Listen",
+             V.KNOCK: "Knock", V.HIDE_BEHIND: "Hide"}
+BAR_H, BAR_PAD, BAR_GAP, BAR_MIN_W, BAR_LETTERS = 22, 9, 3, 36, 1.5   # a button; its letters against the menus'
+BAR_OFF = 14                       # above the thing; without room there, this far above the finger, or below it
 DOUBLE_TAP_S = 0.5                 # two taps on the eye this close together: a double tap
 DID_S = 2.5                        # on a phone: what a tap did stays in the red line this long after
 WAIT_MINUTES = 5                   # per click (the walkthrough: 4:00 -> 4:05); not traced yet
@@ -487,6 +493,8 @@ class Engine(Hooks):
         self.square = None        # top-left of the right-click square while it is open
         self.did = None           # on a phone: [what a tap just did, "Inspect the port.", shown until]
         self.square_item = None   # on a phone: the item it was opened for, which its buttons act on
+        self.square_lit = ()      # its buttons (verbs) that do something to what it was opened over
+        self.bar = None           # on a phone: a tap's actions, {"target", "buttons": [(verb, word, rect)]}
         try:
             self.objects = self.game.load_bank("OB%d" % chapter)
         except Exception:
@@ -529,6 +537,7 @@ class Engine(Hooks):
         """Show a room without running anything (used by PgUp/PgDn browsing)."""
         room = max(1, min(self.pack.room_count, room))
         self.room = self.pack.room(room)
+        self.bar = None
         self.redraw()
 
     def redraw(self):
@@ -1766,8 +1775,12 @@ class Engine(Hooks):
 
     def lit(self, mouse):
         """What is lit now: everything, or what the finger has the pointer on."""
+        if not self.in_the_open() or self.mode:
+            self.bar = None
         if not self.in_the_open():
             self.revealed = None
+        if self.bar:                                  # what the bar is about
+            return [s[:2] + ("",) + s[3:] for s in self.spots() if s[0] == self.bar["target"]][:1]
         if self.eye_open:
             return self.spots()
         if self.revealed:
@@ -1789,12 +1802,70 @@ class Engine(Hooks):
         counts as on it."""
         if y >= VIEW_H or self.mode == "map" or self.held or self.vm.carrying or not self.in_the_open():
             return x, y
+        if self.bar and self.bar_button(x, y) is not None:
+            return x, y
         eye, t = self.eye_button(), self.target_at(x, y)
         if t and t[0] != V.ROOM or eye and eye[0] <= x < eye[2] and eye[1] <= y < eye[3]:
             return x, y
         far, at = min((((px - x) ** 2 + (py - y) ** 2, (px, py)) for s in self.spots() for px, py in s[3]),
                       default=(None, None))
         return at if at and far <= NEAR ** 2 else (x, y)
+
+    # ---- what does something here: a phone's bar of actions, the square's lit buttons ----
+    def useful_verbs(self, target):
+        """The verbs that do something to it, the smart pointer's first (kgb/useful.py)."""
+        chosen, self.verb_mode = self.verb_mode, None
+        try:
+            best = self.default_verb(target)
+        finally:
+            self.verb_mode = chosen
+        return useful.useful(self.vm, self.chapter, *target, best)
+
+    def open_bar(self, target, x, y):
+        """On a phone, where no pointer shows what a tap would do: a bar with what can usefully be
+        done to it. False when that is one thing only (the tap then does it) or none of its own."""
+        if self.verb_mode is not None or self.held or self.vm.carrying or self.mode or target[0] == V.ROOM:
+            return False
+        verbs = [v for v in self.useful_verbs(target) if v in BAR_WORDS]
+        if len(verbs) < 2:
+            return False
+        words = ["Search" if v == V.INSPECT and target[0] == V.CHR and self.vm.can_carry(target[1]) else BAR_WORDS[v]
+                 for v in verbs]
+        widths = [max(BAR_MIN_W, math.ceil(self.small_width(w) * BAR_LETTERS) + 2 * BAR_PAD) for w in words]
+        whole = sum(widths) + BAR_GAP * (len(widths) - 1)
+        left = max(5, min(SCREEN_W - 5 - whole, x - whole // 2))
+        over = next((s[1][1] for s in self.spots() if s[0] == target), 0) - BAR_H - 5
+        top = over if over >= 5 else y - BAR_OFF - BAR_H if y - BAR_OFF - BAR_H >= 5 else y + BAR_OFF
+        buttons = []
+        for v, w, wide in zip(verbs, words, widths):
+            buttons.append((v, w, (left, top, left + wide, top + BAR_H)))
+            left += wide + BAR_GAP
+        self.bar = {"target": target, "buttons": buttons}
+        return True
+
+    def bar_button(self, x, y):
+        """The verb of the bar's button at (x, y), or None; a finger may come down just beside it."""
+        more = BAR_GAP // 2 + 1
+        return next((v for v, _, (x1, y1, x2, y2) in self.bar["buttons"]
+                     if x1 - more <= x < x2 + more and y1 - 2 * more <= y < y2 + 2 * more), None)
+
+    def bar_click(self, x, y):
+        """A tap while the bar is up: a button does it; the thing itself once more does the first
+        (the smart pointer's); another thing gets its own bar; anywhere else only closes it.
+        False: the tap is for the panel."""
+        bar, verb = self.bar, self.bar_button(x, y)
+        self.bar, eye = None, self.eye_button()
+        if verb is None and eye and eye[0] <= x < eye[2] and eye[1] <= y < eye[3]:
+            return False
+        if verb is None:
+            t = self.target_at(x, y) if y < VIEW_H else None
+            if t == bar["target"]:
+                verb = bar["buttons"][0][0]
+            elif y >= VIEW_H or t and t[0] != V.ROOM:
+                return False
+        if verb is not None:
+            self.do(verb, *bar["target"])
+        return True
 
     # ---- the inventory screen, the map, the middle slot ----
     def ob(self, n):
@@ -3007,6 +3078,8 @@ class Engine(Hooks):
                 return self._spot_name((V.ITEM, self.square_item))
             if self.choice_box() and not self.messages:
                 return ""
+            if self.bar:
+                return self._spot_name(self.bar["target"])
             if not self.point_out or self.messages:
                 return self._done()
         if not mouse or self.messages or self.choice_box():
@@ -3035,6 +3108,9 @@ class Engine(Hooks):
             return True
         if self.found_box():
             return self.found_click(*self.found_point(x, y))
+        if self.bar and self.in_the_open() and self.bar_click(x, y):
+            return True
+        self.bar = None
         self.revealed, eye = None, self.eye_button()
         if eye and eye[0] <= x < eye[2] and eye[1] <= y < eye[3]:
             self.tap_eye()
@@ -3107,7 +3183,8 @@ class Engine(Hooks):
             self.item_square(t[1])
             return True
         if t is not None:
-            self.do(self.default_verb(t), *t)
+            if not (ANDROID and self.open_bar(t, x, y)):
+                self.do(self.default_verb(t), *t)
             return True
         if self.mode == "inventory" and self.held and y < VIEW_H:
             self.pocket()                             # "Put the rubles back in your pocket."
@@ -3119,6 +3196,7 @@ class Engine(Hooks):
         is up, the same as back()."""
         if self.rewind is not None:
             return self.back()
+        self.bar = None
         if self.square:
             self.square = None
             return True
@@ -3129,7 +3207,10 @@ class Engine(Hooks):
         if t and t[0] == V.ITEM:
             return self.item_square(t[1])
         f = self.cursors[self.square_frame()]
-        self.square_item = None
+        self.square_item, self.square_lit, t = None, (), self.target_at(x, y)
+        if t and t[0] in (V.CHR, V.LINK) and not self.mode and not self.held and not self.vm.carrying \
+                and self.options["graphics"] != "classic":
+            self.square_lit = tuple(v for v in self.useful_verbs(t) if v < SMART)
         self.square = (max(0, min(SCREEN_W - f.w, x - f.w // 2)),
                        max(0, min(SCREEN_H - f.h, y - f.h // 2)))
         return True
@@ -3219,6 +3300,9 @@ class Engine(Hooks):
         if self.saves_view:           # the list of saved games: back to the settings menu
             self.saves_view = None
             self.settings_menu()
+            return True
+        if self.bar:
+            self.bar = None
             return True
         if self.square and ANDROID:   # (the phone's back button)
             self.square = None
