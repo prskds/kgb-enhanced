@@ -88,7 +88,7 @@ DEFAULT_OPTIONS = {"fullscreen": True, "scale": 0, "background": "black", "graph
                    "warnings": True,    # the port's one-time nudges (kgb/warnings.py)
                    "hints": True,       # the port's hints (kgb/hints.py): settings menu and H key
                    "eye": False,        # a button that lights up what can be used (phones)
-                   "taught_touch": False,  # the first start's pages on how to play (phones) were shown
+                   "taught_touch": False,  # the first start's page on how to play (phones) was shown
                    "welcomed": False}   # the first start's choice (look, music, help) is made
                                          # "enhanced" (stereo, doubled) or "original", or "mt32"
                                          # (shown as MIDI: the MT-32 tunes to a MIDI device)
@@ -3757,10 +3757,9 @@ def beta_notice(eng, display, window, present_image, view, ctrl_r=None, screen=N
 
 def how_to_play(eng, display, window, present_image, view, ctrl_r=None):
     """The port's own: a page on the controls, at the first start on a phone and from the
-    settings; on a phone one on tapping, holding and the eye before it. A click or a key goes
-    on. False if the window was closed."""
-    pages = (display.touch_screen, display.how_to_screen) if ANDROID else (display.how_to_screen,)
-    return all(beta_notice(eng, display, window, present_image, view, ctrl_r, page) for page in pages)
+    settings. A click or a key goes on. False if the window was closed."""
+    page = display.touch_screen if ANDROID else display.how_to_screen
+    return beta_notice(eng, display, window, present_image, view, ctrl_r, page)
 
 
 def chapter_cheat(key, c_held, chapters):

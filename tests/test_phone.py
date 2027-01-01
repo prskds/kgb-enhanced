@@ -510,7 +510,7 @@ class HowToPlay(unittest.TestCase):
             with mock.patch.object(D, "ANDROID", on_phone):
                 d = D.Display(eng.game, animate=False)
                 self.assertEqual(d.how_to_screen(eng).get_size(), (320, 200))
-                for _, does in d.HOW_TOUCH + d.HOW_MOUSE + d.HOW_PANEL:
+                for _, does in d.HOW_MOUSE + d.HOW_PANEL:
                     self.assertLessEqual(d.small.width(does), 238)
                 self.assertEqual(d.touch_screen(eng).get_size(), (320, 200))
                 for line in (line for _, lines in d.HOW_TAP for line in lines):
@@ -519,7 +519,7 @@ class HowToPlay(unittest.TestCase):
         next(action for text, _, action in eng.menu[1] if text == "How to play")()
         self.assertTrue(eng.teach and eng.menu is None)
 
-    def test_a_phone_has_two_pages(self):
+    def test_a_phone_has_its_own_page(self):
         from kgb import engine as E
         shown = []
         display = mock.Mock(touch_screen="touch", how_to_screen="more")
@@ -527,7 +527,7 @@ class HowToPlay(unittest.TestCase):
             E.how_to_play(None, display, None, None, None)
             with mock.patch.object(E, "ANDROID", True):
                 E.how_to_play(None, display, None, None, None)
-        self.assertEqual(shown, ["more", "touch", "more"])
+        self.assertEqual(shown, ["more", "touch"])
 
     def test_the_title_lands_with_less_work(self):
         from kgb import title as T

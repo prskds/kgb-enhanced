@@ -2107,10 +2107,6 @@ class Display(Smooth):
     HOW_TAP = (("Tap", ("does what fits best: talk to a person, go", "through a door, look at a thing.")),
                ("Hold", ("shows everything you can do with it. What", "is useful is lit; tap a button to do it.")),
                ("The eye", ("lights up all you can use, with its name.", "Tap it twice and it all stays lit.")))
-    HOW_TOUCH = (("Drag", "move the pointer, or scroll a list"),
-                 ("Items", "tap one you carry: look, use or take it"),
-                 ("In hand", "tap where to use it; the figure puts it away"),
-                 ("Back", "close a menu, or skip"))
     HOW_MOUSE = (("Left click", "do what the pointer shows (look, talk, enter)"),
                  ("Right click", "all you can do; what is useful there is lit"),
                  ("F2", "light up all you can use"),
@@ -2118,13 +2114,12 @@ class Display(Smooth):
                  ("Esc", "close a menu, or skip"))
     HOW_PANEL = (("Wrench", "save, load, hints and settings"),
                  ("Boxes", "the map: the rooms you have been in"),
-                 ("Figure", "what you carry; what is in hand shows here") if ANDROID else
                  ("Figure", "what you carry; take it in hand to use it"),
                  ("Hourglass", "wait: people come and go by the clock"),
                  ("Arrows", "rewind to an earlier moment"))
 
     def touch_screen(self, eng):
-        """The port's own, on a phone: the page before that: what a tap does, holding (with the
+        """The port's own page on how to play on a phone: what a tap does, holding (with the
         square as it then looks over a door), the eye."""
         from . import vm as V
         from .engine import EYE_BUTTON, SQUARE_FRAME
@@ -2173,10 +2168,10 @@ class Display(Smooth):
         return out, bx, by, bw, bh
 
     def how_to_screen(self, eng):
-        """The port's own page on how to play: the controls, then the buttons of the panel."""
+        """The port's own page on how to play with a mouse: the controls, then the buttons of the panel."""
         out, bx, by, _, _ = self._how_page(eng, "How to play")
         y = by + 8
-        for rows in (self.HOW_TOUCH if ANDROID else self.HOW_MOUSE, self.HOW_PANEL):
+        for rows in (self.HOW_MOUSE, self.HOW_PANEL):
             for what, does in rows:
                 for dx in self._bold_steps():
                     self.small.draw(out, what, bx + 8 + dx, y, TITLE_BAR)
